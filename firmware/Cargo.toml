@@ -19,7 +19,19 @@ path = "src/bin/unpacker.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "capture"
+path = "src/capture_app.rs"
+required-features = ["screen-capture"]
+test = false
+bench = false
+
 [features]
+screen-capture = ["dep:usb-device"]
+capture-backup = ["screen-capture", "firmware-core/capture-backup"]
+capture-diagnostic = ["capture-backup"]
+capture-probe = ["screen-capture"]
+capture-reclaim = ["screen-capture"]
 i2c-rx-poll-diagnostic = ["embassy-hc32/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []

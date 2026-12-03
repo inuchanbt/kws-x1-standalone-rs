@@ -25,6 +25,17 @@ mod logger;
 mod usb_bus;
 #[cfg(feature = "logger")]
 mod usb_export;
+#[cfg(feature = "logger")]
+mod export_profile {
+    pub use firmware_core::charging_log::{BLOCK_BYTES, BLOCKS, Disk};
+    use usb_device::prelude::*;
+    pub const USB_ID: UsbVidPid = UsbVidPid(0x16c0, 0x27df);
+    pub const INQUIRY: &[u8; 28] = b"LOGGER  CHARGING LOG    1.00";
+    pub const SERIAL: &[u8; 3] = b"LOG";
+    pub fn strings() -> StringDescriptors<'static> {
+        StringDescriptors::default().product("Charging Logger")
+    }
+}
 // The application presents MSC; the unpacker uses the same controller for HID.
 #[cfg(feature = "logger")]
 const USB_EP1_BULK: bool = true;

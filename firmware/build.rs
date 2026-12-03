@@ -2,7 +2,11 @@ use std::{env, fs, path::PathBuf};
 
 /// Each binary's memory layout, which cortex-m-rt's `link.x` includes as
 /// `memory.x` from the linker search path.
-const LAYOUTS: [(&str, &str); 2] = [("firmware", "memory.x"), ("unpacker", "unpacker.x")];
+const LAYOUTS: [(&str, &str); 3] = [
+    ("firmware", "memory.x"),
+    ("unpacker", "unpacker.x"),
+    ("capture", "capture.x"),
+];
 /// The unpacker's layout with the `usb-install` feature.
 const USB_UNPACKER: &str = "unpacker-usb.x";
 
@@ -22,7 +26,9 @@ fn main() -> std::io::Result<()> {
         println!("cargo:rustc-link-arg-bin={bin}=-L{}", dir.display());
         println!("cargo:rerun-if-changed={layout}");
     }
-    if env::var_os("CARGO_FEATURE_LOGGER").is_some() {
+    if env::var_os("CARGO_FEATURE_LOGGER").is_some()
+        || env::var_os("CARGO_FEATURE_SCREEN_CAPTURE").is_some()
+    {
         // Marker consumed by memory.x and firmware-pack; not a flash payload.
         println!("cargo:rustc-link-arg-bins=--defsym=__logger_image=1");
     }

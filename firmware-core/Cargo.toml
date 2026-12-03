@@ -11,6 +11,7 @@ test = false
 bench = false
 
 [features]
+capture-backup = []
 logger = []
 
 [dependencies]
