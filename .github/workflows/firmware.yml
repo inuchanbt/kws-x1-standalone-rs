@@ -3,7 +3,8 @@ name: firmware
 on:
   push:
     branches: [main]
-    tags: ['firmware-v[0-9]+.*']
+    # Capture releases publish the hardware-tested upper/main pair separately.
+    tags: ['firmware-v[0-9]+.*', '!firmware-v*-capture*']
   pull_request:
   workflow_dispatch:
 

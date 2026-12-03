@@ -1,6 +1,6 @@
 # kws-x1-standalone-rs
 
-**Screen Capture fork:** See [the 0.13.0 capture build and Windows test bundle guide](docs/SCREEN-CAPTURE.md) for screenshots, boot-group filenames and split packages. The upstream firmware and Charging Logs are documented below.
+**Screen Capture fork:** See [the Screen Capture 0.13.0 release and Windows installation guide](docs/SCREEN-CAPTURE.md) for screenshots, boot-group filenames and split packages. The upstream firmware and Charging Logs are documented below.
 
 Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. It replaces the
 meter's application and keeps the original bootloader, which flashes it over
