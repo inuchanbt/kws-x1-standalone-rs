@@ -1184,22 +1184,26 @@ fn spr_lines(observation: Observation, spr: SprObservation) -> [[u8; 24]; 8] {
     }
     rows
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn decimal4(row: &mut [u8; 24], start: usize, val: u16) {
     let val = val.min(9999);
     for (i, div) in [1000, 100, 10, 1].into_iter().enumerate() {
         row[start + i] = b'0' + ((val / div) % 10) as u8;
     }
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn decimal_voltage(row: &mut [u8; 24], start: usize, mv: u16) {
     row[start] = b'0' + ((mv / 10_000) % 10) as u8;
     row[start + 1] = b'0' + ((mv / 1_000) % 10) as u8;
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn decimal3(row: &mut [u8; 24], start: usize, val: u16) {
     let val = val.min(999);
     row[start] = b'0' + (val / 100) as u8;
     row[start + 1] = b'0' + ((val / 10) % 10) as u8;
     row[start + 2] = b'0' + (val % 10) as u8;
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn decimal2(row: &mut [u8; 24], start: usize, milli: u16) {
     row[start] = b'0' + (milli / 10000) as u8;
     row[start + 1] = b'0' + ((milli / 1000) % 10) as u8;
@@ -1207,13 +1211,16 @@ fn decimal2(row: &mut [u8; 24], start: usize, milli: u16) {
     row[start + 4] = b'0' + ((milli / 10) % 10) as u8;
 }
 
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn put<const N: usize>(row: &mut [u8; N], text: &[u8]) {
     row[..text.len()].copy_from_slice(text);
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn hex8(row: &mut [u8; 24], offset: usize, value: u8) {
     row[offset] = b"0123456789ABCDEF"[(value >> 4) as usize];
     row[offset + 1] = b"0123456789ABCDEF"[(value & 15) as usize];
 }
+#[cfg_attr(feature = "screen-capture", inline(never))]
 fn hex<const N: usize>(row: &mut [u8; N], offset: usize, value: u16) {
     for i in 0..4 {
         row[offset + i] = b"0123456789ABCDEF"[((value >> (12 - 4 * i)) & 15) as usize];

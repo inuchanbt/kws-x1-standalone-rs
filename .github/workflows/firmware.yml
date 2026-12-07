@@ -3,7 +3,8 @@ name: firmware
 on:
   push:
     branches: [main]
-    tags: ['firmware-v[0-9]+.*']
+    # Capture releases publish the hardware-tested upper/main pair separately.
+    tags: ['firmware-v[0-9]+.*', '!firmware-v*-capture*']
   pull_request:
   workflow_dispatch:
 
@@ -34,7 +35,10 @@ jobs:
       - name: Validate firmware and packaging tools
         run: |
           cargo fmt --all -- --check
-          cargo clippy -p firmware --all-features --target thumbv7em-none-eabihf --locked -- -D warnings
+          cargo clippy -p firmware --features logger,usb-install,i2c-rx-poll-diagnostic,pd-hold-diagnostic,pd-boot-diagnostic,cable-log,flash-probe --target thumbv7em-none-eabihf --locked -- -D warnings
+          cargo clippy -p firmware --bin capture --features screen-capture --target thumbv7em-none-eabihf --locked --no-deps -- -D warnings
+          cargo test -p firmware-core --features capture-backup --test screenshot --locked
+          cargo build --release -p firmware --bin capture --bin unpacker --features screen-capture,usb-install --target thumbv7em-none-eabihf --target-dir target/capture --locked
           cargo clippy --workspace --exclude firmware --all-targets --locked -- -D warnings
           cargo test -p firmware-pack --test cli --locked
           cargo test -p firmware-core --features logger --locked \

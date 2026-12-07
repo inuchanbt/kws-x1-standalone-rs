@@ -4,6 +4,8 @@
 //! The renderer gathers the values; nothing here touches hardware.
 
 use embedded_graphics::pixelcolor::Rgb565;
+#[cfg(feature = "screen-capture")]
+use embedded_graphics::pixelcolor::raw::RawU16;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{
     Circle, Line, PrimitiveStyle, Rectangle, RoundedRectangle, StyledDrawable, Triangle,
@@ -16,6 +18,8 @@ use firmware_core::calibration::{Calibration, Quantity, Step, Wizard};
 use firmware_core::dcp::Dcp;
 use firmware_core::energy::Totals;
 use firmware_core::power_history::{GraphTrace, GraphWindow, History, Sample};
+#[cfg(feature = "screen-capture")]
+use firmware_core::screenshot_report::{BAND_BYTES, HEADER_ROWS, ROW_BYTES, ROW_HEIGHT};
 use firmware_core::settings::{
     AfcFindings, BRIGHTNESS_PERCENT, EnergyMemory, FcpFindings, Item, QcFindings, Rotation,
     ScpFindings, Settings,
@@ -406,6 +410,7 @@ impl Label {
         }
     }
 
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn push(mut self, text: &[u8]) -> Self {
         for &byte in text {
             if let Some(cell) = self.bytes.get_mut(self.len) {
@@ -417,10 +422,12 @@ impl Label {
     }
 
     /// `value / 10^places` with `places` decimals, e.g. `fixed(2012, 2)` is "20.12".
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn fixed(self, value: u32, places: u32) -> Self {
         self.fixed_u64(u64::from(value), places)
     }
 
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn fixed_u64(self, mut value: u64, places: u32) -> Self {
         // Twenty decimal digits for u64, plus a decimal point and leading zero.
         let mut digits = [0u8; 22];
@@ -443,11 +450,13 @@ impl Label {
     }
 
     /// Milli-units with two decimals, e.g. 2012 mV is "2.01".
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn hundredths(self, milli: u32) -> Self {
         self.fixed(milli / 10, 2)
     }
 
     /// Hours, minutes and seconds from ms, e.g. "1:02:03"; hours grow past 99.
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn duration(self, ms: u64) -> Self {
         let seconds = ms / 1000;
         let two = |value: u64| [b'0' + (value / 10) as u8, b'0' + (value % 10) as u8];
@@ -459,6 +468,7 @@ impl Label {
     }
 
     /// Watts from mW: two decimals, one from 100 W so it keeps five characters.
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn watts(self, mw: u32) -> Self {
         if mw >= 100_000 {
             self.fixed(mw / 100, 1)
@@ -468,6 +478,7 @@ impl Label {
     }
 
     /// Whole volts when exact ("9V"), otherwise two decimals ("9.20V").
+    #[cfg_attr(feature = "screen-capture", inline(never))]
     fn volts(self, mv: u16) -> Self {
         let mv = u32::from(mv);
         if mv.is_multiple_of(1000) {
@@ -566,7 +577,13 @@ fn value_with_unit<D: DrawTarget<Color = Rgb565>>(
 }
 
 /// The tab strip and group dots, or the settings title, and the rule.
-fn draw_header<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>) {
+// Only the meter task draws a page header, after verifying the upper image.
+#[cfg_attr(
+    feature = "screen-capture",
+    inline(never),
+    unsafe(link_section = ".text.meter_header")
+)]
+pub(crate) fn draw_header<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>) {
     rule(target, HEADER_RULE_Y);
     let &Header::Tabs {
         tabs,
@@ -889,7 +906,7 @@ fn labelled_outline<D: DrawTarget<Color = Rgb565>>(
 }
 
 /// The overview page.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_meter<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1099,7 +1116,7 @@ fn width(font: &FontRenderer, content: &str) -> i32 {
 /// The graph: `trace` over the last `window`, newest on the right, from zero
 /// to a round full scale above the window's highest second. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_graph<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1247,7 +1264,7 @@ const ENERGY_VALUE: i32 = outlined_value(ENERGY_CARD_HEIGHT, READING_INK);
 /// Totals remain visible on their own monitor tab without displacing live
 /// readings or peaks on the overview; `reset_hold` is the reset hold's
 /// progress over them.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_energy<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1465,7 +1482,7 @@ pub struct Ripple<'a> {
 const RIPPLE_STATUS_GAP: i32 = 6;
 
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_ripple<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -1849,6 +1866,12 @@ fn single_wire_error(error: crate::single_wire_drive::Failure) -> &'static str {
 /// range, the maximum current and, only when the adapter reports it, the
 /// rated power. Power is never derived from the voltage and current maxima,
 /// which need not be available together. Steps are on Charger info.
+// Only the normal measurement UI formats SCP ratings, after the upper-image check.
+#[cfg_attr(
+    feature = "screen-capture",
+    inline(never),
+    unsafe(link_section = ".text.meter_scp_range")
+)]
 fn scp_range(cap: single_wire_protocols::scp::Capabilities) -> Label {
     let line = Label::new()
         .hundredths(u32::from(cap.min_mv))
@@ -2796,6 +2819,54 @@ pub fn draw_upper_missing<D: DrawTarget<Color = Rgb565>>(target: &mut D) {
 #[cfg(feature = "logger")]
 pub mod logger;
 
+#[cfg(feature = "screen-capture")]
+pub fn draw_capture_status<D: DrawTarget<Color = Rgb565>>(target: &mut D, message: &str) {
+    Rectangle::new(Point::new(0, 119), Size::new(WIDTH, 16))
+        .into_styled(PrimitiveStyle::with_fill(BLACK))
+        .draw(target)
+        .ok();
+    text(
+        target,
+        &PLAIN,
+        message,
+        Point::new(LEFT, 132),
+        HorizontalAlignment::Left,
+        CYAN,
+    );
+}
+
+#[cfg(feature = "screen-capture")]
+pub fn draw_usb_export<D: DrawTarget<Color = Rgb565>>(
+    target: &mut D,
+    at_usb_voltage: bool,
+    count: usize,
+) {
+    if at_usb_voltage {
+        if count == 0 {
+            notice(target, "USB SCREENSHOTS", "no saved screenshots", CYAN);
+        } else {
+            let mut detail = *b"000 on the KWS X1 drive";
+            detail[0] += (count / 100) as u8;
+            detail[1] += (count / 10 % 10) as u8;
+            detail[2] += (count % 10) as u8;
+            let start = usize::from(count < 100) + usize::from(count < 10);
+            let detail = core::str::from_utf8(&detail[start..]).expect("ASCII screenshot count");
+            notice(target, "USB SCREENSHOTS", detail, CYAN);
+        }
+    } else {
+        notice(target, "USB NEEDS 5V", "connect the meter to a PC", YELLOW);
+    }
+}
+
+#[cfg(feature = "screen-capture")]
+pub fn draw_capture_clear<D: DrawTarget<Color = Rgb565>>(
+    target: &mut D,
+    title: &str,
+    detail: &str,
+) {
+    notice(target, title, detail, YELLOW);
+}
+
 fn notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
     text(
         target,
@@ -3298,7 +3369,7 @@ const STATUS_BASELINE: i32 = 117;
 
 /// The settings page: the cursor row is highlighted, and the value being
 /// changed is framed.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -3478,7 +3549,7 @@ const CALIBRATION_LIVE: i32 = 104;
 /// The calibration steps: the zero step shows the live current; the
 /// current and voltage steps an entry box starting at this meter's
 /// average, with the live reading under it. A refusal shows in orange.
-#[cfg_attr(feature = "logger", inline(never))]
+#[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
 pub fn draw_calibration<D: DrawTarget<Color = Rgb565>>(
     target: &mut D,
     header: &Header<'_>,
@@ -3638,6 +3709,8 @@ pub struct ListView {
 const LIST_ROWS: u16 = 8;
 const LIST_PITCH: i32 = 12;
 const LIST_BASELINE: i32 = 34;
+#[cfg(feature = "screen-capture")]
+const _: () = assert!(LIST_PITCH as usize == ROW_HEIGHT);
 /// Scrollbar track along the right edge.
 const SCROLL_TRACK: Rectangle = Rectangle::new(Point::new(RIGHT + 1, 25), Size::new(3, 94));
 /// Shortest scrollbar thumb in pixels, so a long list still shows its position.
@@ -3706,18 +3779,12 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
                 view.section = section as u16;
             }
             if let Some(slot) = rows.checked_sub(top).filter(|slot| *slot < LIST_ROWS) {
-                let (x, color) = if index == 0 {
-                    (LEFT, accent)
-                } else {
-                    (LEFT + 6, WHITE)
-                };
-                text(
+                draw_detail_line(
                     target,
-                    &PLAIN,
                     content,
-                    Point::new(x, LIST_BASELINE + LIST_PITCH * i32::from(slot)),
-                    HorizontalAlignment::Left,
-                    color,
+                    LIST_BASELINE + LIST_PITCH * i32::from(slot),
+                    index == 0,
+                    accent,
                 );
             }
             rows = rows.saturating_add(1);
@@ -3759,4 +3826,85 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
         },
     );
     view
+}
+
+fn draw_detail_line<D: DrawTarget<Color = Rgb565>>(
+    target: &mut D,
+    line: &str,
+    baseline: i32,
+    heading: bool,
+    accent: Rgb565,
+) {
+    let (x, color) = if heading {
+        (LEFT, accent)
+    } else {
+        (LEFT + 6, WHITE)
+    };
+    text(
+        target,
+        &PLAIN,
+        line,
+        Point::new(x, baseline),
+        HorizontalAlignment::Left,
+        color,
+    );
+}
+
+#[cfg(feature = "screen-capture")]
+pub fn report_capture_colors(detail: Detail) -> [u16; 3] {
+    let (_, accent) = tab_style(Tab::detail(detail), false);
+    [BLACK, WHITE, accent].map(|color| RawU16::from(color).into_inner())
+}
+
+/// Draw one twelve-pixel-high band with the same font and offsets as the LCD.
+#[cfg(feature = "screen-capture")]
+pub fn draw_report_capture_row(heading: bool, line: &str, pixels: &mut [u8; BAND_BYTES]) {
+    let mut band = DetailBand {
+        pixels,
+        index: if heading { 2 } else { 1 },
+    };
+    draw_detail_line(
+        &mut band,
+        line,
+        LIST_BASELINE - HEADER_ROWS as i32,
+        heading,
+        WHITE,
+    );
+}
+
+#[cfg(feature = "screen-capture")]
+struct DetailBand<'a> {
+    pixels: &'a mut [u8; BAND_BYTES],
+    index: u8,
+}
+
+#[cfg(feature = "screen-capture")]
+impl OriginDimensions for DetailBand<'_> {
+    fn size(&self) -> Size {
+        Size::new(WIDTH, ROW_HEIGHT as u32)
+    }
+}
+
+#[cfg(feature = "screen-capture")]
+impl DrawTarget for DetailBand<'_> {
+    type Color = Rgb565;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+        &mut self,
+        pixels: I,
+    ) -> Result<(), Self::Error> {
+        for Pixel(point, _) in pixels {
+            let (x, y) = (point.x as usize, point.y as usize);
+            if x < WIDTH as usize && y < ROW_HEIGHT {
+                let byte = &mut self.pixels[y * ROW_BYTES + x / 2];
+                if x.is_multiple_of(2) {
+                    *byte = (*byte & 0xf) | (self.index << 4);
+                } else {
+                    *byte = (*byte & 0xf0) | self.index;
+                }
+            }
+        }
+        Ok(())
+    }
 }

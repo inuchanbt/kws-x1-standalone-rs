@@ -11,6 +11,9 @@ test = false
 bench = false
 
 [features]
+# Let the host screen renderer exercise the capture firmware UI configuration.
+screen-capture = []
+capture-backup = []
 logger = []
 
 [dependencies]

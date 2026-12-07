@@ -59,6 +59,7 @@ impl DrawTarget for Canvas<'_> {
 }
 
 /// `digits` decimal digits of `value` (the low ones) at `row[at..]`.
+#[cfg_attr(feature = "screen-capture", inline(never))]
 pub(crate) fn decimal(row: &mut [u8; 24], at: usize, digits: usize, value: u32) {
     let mut value = value;
     for cell in row[at..at + digits].iter_mut().rev() {
@@ -68,6 +69,7 @@ pub(crate) fn decimal(row: &mut [u8; 24], at: usize, digits: usize, value: u32) 
 }
 
 /// `digits` hexadecimal digits of `value` (the low ones) at `row[at..]`.
+#[cfg_attr(feature = "screen-capture", inline(never))]
 pub fn hex(row: &mut [u8; 24], at: usize, digits: usize, value: u32) {
     let mut value = value;
     for cell in row[at..at + digits].iter_mut().rev() {
@@ -76,6 +78,7 @@ pub fn hex(row: &mut [u8; 24], at: usize, digits: usize, value: u32) {
     }
 }
 
+#[cfg_attr(feature = "screen-capture", inline(never))]
 pub fn put(row: &mut [u8; 24], text: &[u8]) {
     row[..text.len()].copy_from_slice(text);
 }
