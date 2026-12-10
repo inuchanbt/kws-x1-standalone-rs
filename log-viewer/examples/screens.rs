@@ -1,25 +1,24 @@
-//! Draws the documentation screenshots using the firmware's page code from
-//! `firmware/src`. Values come from meter photos where available; some screens
+//! Draws the documentation screenshots using the firmware's page code via
+//! `log-viewer`. Values come from meter photos where available; some screens
 //! use illustrative values or states.
 //!
-//! `cargo run -p firmware-core --example screens --features logger --locked -- <directory>`
+//! `cargo run -p log-viewer --example screens --features logger --locked -- <directory>`
 //! writes lossless WebPs with the release firmware's Charging Logs UI.
+//!
+//! `... -- snapshots <STORAGE.BIN> <directory>` redraws the page snapshots
+//! saved on a meter instead, as a WebP and a text file each. Add
+//! `--commit <hash>` to select only snapshots from that firmware commit.
 
-use std::convert::Infallible;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result};
-use embedded_graphics::pixelcolor::{Rgb565, Rgb888};
-use embedded_graphics::prelude::*;
-use firmware_core::buttons::{
-    Detail, Level, Navigation, Page, QcOffer, RippleFocus, SettingsFocus, Tab,
-};
+use embedded_graphics::pixelcolor::Rgb565;
+use firmware_core::buttons::{Detail, Level, QcOffer, RippleFocus, SettingsFocus, Tab};
 use firmware_core::calibration::{Calibration, Quantity, Step, Wizard};
 use firmware_core::energy::Totals;
-use firmware_core::panel::{HEIGHT, WIDTH};
 use firmware_core::pd_cable::{CableReport, CableStatus};
 use firmware_core::pd_cable_modes::{Discovery, Status as ModesStatus};
 use firmware_core::pd_rx::{AdvertisedPdo, Advertisements};
@@ -30,93 +29,24 @@ use firmware_core::power_history::{GraphTrace, GraphWindow, History, Sample};
 use firmware_core::ripple::{self, PeakHistory, SAMPLE_COUNT, Scale, Timebase};
 use firmware_core::settings::{EnergyMemory, Settings};
 use firmware_core::spectrum::Spectrum;
-use image_webp::{ColorType, WebPEncoder};
+use log_viewer::firmware::pd;
+use log_viewer::firmware::pd::{Observation, Phase, SniffObservation, SprObservation};
+use log_viewer::firmware::protocol::{Sources, identify};
+use log_viewer::firmware::render::{Counters, system_lines};
+use log_viewer::firmware::ui::{
+    self, Header, MAX_OBJECTS, Meter, Peaks, Qc2, Qc3, QcMode, Reading,
+};
+use log_viewer::line_adc::LineVoltages;
+use log_viewer::qc_drive::Status as QcStatus;
+use log_viewer::redraw::{COMMIT, Canvas, clean_commit, offer_from, redraw, snapshot_raws, tabs};
+use log_viewer::{BUTTON_GAP_MS, FRAME_MS, energy_store, settings_store, single_wire_drive};
 use qc_protocol::detect::{Outcome, Report};
 use qc_protocol::qc2::Voltage;
 
-/// The firmware's page code. A directory path keeps `pd`'s own submodules
-/// where the firmware has them. Each page here uses only some of it.
-#[path = "../../firmware/src"]
-#[allow(dead_code, unused_imports)]
-mod firmware {
-    pub mod pd;
-    pub mod protocol;
-    pub mod render;
-    pub mod ui;
-}
-use firmware::pd::{Observation, Phase, SniffObservation, SprObservation};
-use firmware::protocol::{Sources, identify};
-use firmware::render::{Counters, system_lines};
-use firmware::ui::{self, Header, MAX_OBJECTS, Meter, Peaks, Qc2, Qc3, QcMode, Reading};
-use firmware::{pd, render};
+/// The system page's timing peaks in ms for the System photo.
+const SYSTEM_FRAME_MS: u32 = 6;
+const SYSTEM_BUTTON_GAP_MS: u32 = 18;
 
-/// Stand-ins for the firmware modules the page code names: the same types,
-/// without the hardware around them.
-mod line_adc {
-    /// Internal reference in mV, as `firmware/src/line_adc.rs` sets it.
-    pub const REFERENCE_MV: u16 = 1083;
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct LineVoltages {
-        pub dp_mv: u16,
-        pub dm_mv: u16,
-        pub cc1_mv: u16,
-        pub cc2_mv: u16,
-    }
-}
-#[path = "../../firmware/src/single_wire_drive/status.rs"]
-#[allow(dead_code)]
-mod single_wire_drive;
-mod qc_drive {
-    use qc_protocol::detect::{Outcome, Report, Stage};
-    use qc_protocol::qc2::{Failure, Voltage};
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        #[default]
-        Off,
-        Entering,
-        Failed(Failure),
-        Active(Voltage, Option<Outcome>),
-        Stepping(u16),
-        Detecting(Stage),
-        Detected(Report),
-        Scp(u8, crate::single_wire_drive::Status),
-        Fcp(u8, crate::single_wire_drive::Status),
-        Afc(u8, crate::single_wire_drive::Status),
-    }
-}
-mod energy_store {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        Ready,
-        Occupied,
-        SaveFailed,
-    }
-}
-mod settings_store {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub enum Status {
-        #[default]
-        Saved,
-        NoSpace,
-        WriteFailed,
-    }
-}
-use line_adc::LineVoltages;
-use qc_drive::Status as QcStatus;
-
-/// The system page's timing peaks in ms, which `render` reads from the
-/// crate root (System photo).
-static FRAME_MS: AtomicU32 = AtomicU32::new(6);
-static BUTTON_GAP_MS: AtomicU32 = AtomicU32::new(18);
-
-/// Each panel pixel becomes a square this many pixels wide, so the small
-/// fonts stay sharp at the guides' display width.
-const SCALE: u32 = 4;
 /// The heartbeat dot's colour on a healthy bus (`ui`'s cyan).
 const HEARTBEAT: Rgb565 = Rgb565::new(6, 54, 31);
 
@@ -216,59 +146,6 @@ const FIRMWARE_MANIFEST: &str = include_str!("../../firmware/Cargo.toml");
 /// An example serial number word, not a real meter's.
 const EXAMPLE_SERIAL: u32 = 12_345;
 
-/// One frame, as the panel shows it.
-struct Canvas(Vec<Rgb565>);
-
-impl Canvas {
-    fn new() -> Self {
-        Self(vec![
-            Rgb565::BLACK;
-            usize::from(WIDTH) * usize::from(HEIGHT)
-        ])
-    }
-
-    /// The frame enlarged by [`SCALE`], as RGB bytes.
-    fn rgb(&self) -> Vec<u8> {
-        let (width, scale) = (usize::from(WIDTH), SCALE as usize);
-        let mut bytes = Vec::with_capacity(self.0.len() * scale * scale * 3);
-        for row in self.0.chunks(width) {
-            for _ in 0..scale {
-                for &pixel in row {
-                    let color = Rgb888::from(pixel);
-                    for _ in 0..scale {
-                        bytes.extend([color.r(), color.g(), color.b()]);
-                    }
-                }
-            }
-        }
-        bytes
-    }
-}
-
-impl OriginDimensions for Canvas {
-    fn size(&self) -> Size {
-        Size::new(u32::from(WIDTH), u32::from(HEIGHT))
-    }
-}
-
-impl DrawTarget for Canvas {
-    type Color = Rgb565;
-    type Error = Infallible;
-
-    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
-        &mut self,
-        pixels: I,
-    ) -> Result<(), Self::Error> {
-        let (width, height) = (i32::from(WIDTH), i32::from(HEIGHT));
-        for Pixel(point, color) in pixels {
-            if (0..width).contains(&point.x) && (0..height).contains(&point.y) {
-                self.0[(point.y * width + point.x) as usize] = color;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The SVIDs the Cable photos' cable listed: Thunderbolt only (`MODES TBT`).
 struct CableSvids;
 
@@ -287,20 +164,6 @@ impl Store for CableSvids {
 
 /// Draws one page.
 type Draw = fn(&mut Canvas) -> Result<()>;
-
-/// The header for `shown` with Left/Right at `level`, as the firmware
-/// builds it.
-fn tabs(shown: Tab, level: Level, passthrough: bool, tabs: &mut Vec<Tab>) -> Header<'_> {
-    let group = shown.group();
-    tabs.extend(group.available(passthrough));
-    Header::Tabs {
-        current: tabs.iter().position(|tab| tab.same(shown)).unwrap_or(0),
-        tabs,
-        group: group.position(passthrough),
-        level,
-        passthrough,
-    }
-}
 
 /// `objects` as this meter's session received them.
 fn advertisements(objects: &[u32]) -> Advertisements {
@@ -387,14 +250,12 @@ fn sniffing() -> Observation {
 /// The Quick Charge probe's findings in the QC photos: 9 V, 12 V and
 /// steps, no 20 V.
 fn probed() -> QcOffer {
-    let mut navigation = Navigation::new(Page::default(), Settings::default());
-    navigation.finish_probe(Report {
+    offer_from(Report {
         v9: true,
         v12: true,
         v20: false,
         steps: true,
-    });
-    navigation.update(0).0.qc
+    })
 }
 
 fn overview_page(
@@ -1054,6 +915,8 @@ fn cable_details(canvas: &mut Canvas) -> Result<()> {
 
 /// System photo: no I2C faults, with an example temperature.
 fn system(canvas: &mut Canvas) -> Result<()> {
+    FRAME_MS.store(SYSTEM_FRAME_MS, Ordering::Relaxed);
+    BUTTON_GAP_MS.store(SYSTEM_BUTTON_GAP_MS, Ordering::Relaxed);
     let counters = Counters {
         step: 0,
         sr: 0,
@@ -1153,22 +1016,83 @@ fn calibration(canvas: &mut Canvas) -> Result<()> {
 fn save(directory: &Path, name: &str, canvas: &Canvas) -> Result<()> {
     let path = directory.join(format!("{name}.webp"));
     let file = File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-    WebPEncoder::new(BufWriter::new(file))
-        .encode(
-            &canvas.rgb(),
-            u32::from(WIDTH) * SCALE,
-            u32::from(HEIGHT) * SCALE,
-            ColorType::Rgb8,
-        )
+    canvas
+        .write_webp(BufWriter::new(file))
         .with_context(|| format!("encoding {}", path.display()))
 }
 
+/// Redraw snapshots with this checkout's page code. `only` limits the
+/// selection without changing the numbering or choosing any code to execute.
+fn snapshots(storage: &Path, directory: &Path, only: Option<&str>) -> Result<()> {
+    use firmware_core::charging_log as log;
+    use firmware_core::snapshot::Saved;
+    let bytes = std::fs::read(storage).with_context(|| format!("reading {}", storage.display()))?;
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("creating {}", directory.display()))?;
+    let segment = |sector: &[u8]| u32::from_le_bytes(sector[8..12].try_into().unwrap_or_default());
+    let mut sectors: Vec<&[u8]> = bytes
+        .as_chunks::<{ log::SECTOR }>()
+        .0
+        .iter()
+        .map(|sector| &sector[..])
+        .filter(|sector| log::snapshots(sector))
+        .collect();
+    sectors.sort_by_key(|sector| segment(sector));
+    let raws = snapshot_raws(sectors.into_iter().flat_map(log::snapshot_chunks));
+    let mut drawn = 0;
+    for (number, raw) in raws.iter().enumerate() {
+        let name = format!("snapshot_{:03}", number + 1);
+        let commit = raw.as_deref().and_then(clean_commit);
+        if only.is_some_and(|only| commit != Some(only)) {
+            continue;
+        }
+        if let Some(commit) = commit.filter(|&commit| commit != COMMIT) {
+            eprintln!(
+                "{name}: firmware commit {commit} differs; use its trusted checkout for an exact redraw"
+            );
+        }
+        let Some(saved) = raw.as_deref().and_then(Saved::parse) else {
+            eprintln!("{name}: damaged or unknown format, skipped");
+            continue;
+        };
+        // A damaged snapshot can hold values the meter never shows, which
+        // the page code may not handle; skip it and keep the others.
+        let redrawn = std::panic::catch_unwind(|| redraw(&saved));
+        let Ok(Ok((canvas, full, text))) = redrawn else {
+            eprintln!("{name}: damaged, skipped");
+            continue;
+        };
+        save(directory, &name, &canvas)?;
+        if let Some(full) = full {
+            save(directory, &format!("{name}_full"), &full)?;
+        }
+        let path = directory.join(format!("{name}.txt"));
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        drawn += 1;
+    }
+    println!("{drawn} snapshots redrawn");
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let directory = PathBuf::from(
-        std::env::args()
-            .nth(1)
-            .context("usage: screens <output directory>")?,
-    );
+    let mut args = std::env::args().skip(1);
+    let first = args
+        .next()
+        .context("usage: screens <output directory> | snapshots <STORAGE.BIN> <directory>")?;
+    if first == "snapshots" {
+        let (Some(storage), Some(directory)) = (args.next(), args.next()) else {
+            anyhow::bail!("usage: screens snapshots <STORAGE.BIN> <directory>");
+        };
+        let only = match (args.next().as_deref(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some("--commit"), Some(commit), None) => Some(commit),
+            _ => anyhow::bail!(
+                "usage: screens snapshots <STORAGE.BIN> <directory> [--commit <hash>]"
+            ),
+        };
+        return snapshots(Path::new(&storage), Path::new(&directory), only.as_deref());
+    }
+    let directory = PathBuf::from(first);
     let pages: &[(&str, Draw)] = &[
         ("overview_screen", overview),
         ("lines_screen", lines),
@@ -1213,8 +1137,389 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use embedded_graphics::prelude::RgbColor;
     use firmware_core::settings::ScpFindings;
+    use firmware_core::snapshot::{NOT_DETAIL, SCROLLING, Saved, Snapshot};
     use pd_protocol::{pd_partner::Answer, pd_port::Identity};
+
+    // A missing chunk or unfinished write must not consume the next snapshot.
+    #[test]
+    fn snapshot_export_recovers_after_missing_chunks() {
+        use firmware_core::charging_log as log;
+        let mut snap = Box::new(Snapshot::EMPTY);
+        snap.start(Detail::Charger as u8, 0, 0, 1, "test");
+        for _ in 0..2 {
+            snap.section(&[[b'A'; 40]; 8]);
+        }
+        let mut sector = log::snapshot_header(0).map(u32::to_le_bytes).concat();
+        for (index, raw) in snap.chunks(log::PD_BLOCK).enumerate() {
+            let mut words = [0; log::PD_BLOCK_WORDS];
+            let n = log::seal_snapshot(raw, index as u32, &mut words).unwrap();
+            sector.extend(words[..n].iter().flat_map(|word| word.to_le_bytes()));
+        }
+        let chunks: Vec<_> = log::snapshot_chunks(&sector).collect();
+        let raws = snapshot_raws(
+            [chunks[0], chunks[2], chunks[0]]
+                .into_iter()
+                .chain(chunks.iter().copied()),
+        );
+        assert_eq!(raws.len(), 3);
+        assert!(raws[0].is_none()); // Middle chunk was lost.
+        assert!(Saved::parse(raws[1].as_deref().unwrap()).is_none()); // No end marker.
+        assert_eq!(
+            Saved::parse(raws[2].as_deref().unwrap())
+                .unwrap()
+                .rows()
+                .count(),
+            16
+        );
+    }
+
+    // A snapshot must redraw the exact pixels the meter showed, or the PC
+    // pictures would silently disagree with the screen.
+    #[test]
+    fn snapshot_redraws_the_page_pixel_for_pixel() {
+        let observation = five_volt_session();
+        let (page, top) = (Detail::Charger, 2);
+        let mut shown = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(page as u8, SCROLLING | 2 << 2, top, 7, "test");
+        shown.1 = Some(snapshot);
+        let mut strip = Vec::new();
+        ui::draw_detail(
+            &mut shown,
+            &tabs(Tab::detail(page), Level::Page, false, &mut strip),
+            page,
+            &mut charger_sections(observation).into_iter(),
+            top,
+            true,
+        );
+        let snapshot = shown.1.take().unwrap();
+        let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+        let (redrawn, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+        assert!(shown.0 == redrawn.0);
+        assert!(text.contains("uptime 7 s"));
+    }
+
+    // Any page's snapshot must keep every string it drew where it drew it.
+    // The PC picture has only the text, so compare the text pixels: each
+    // lit pixel of the redraw must be lit in the same colour on the meter.
+    #[test]
+    fn snapshot_redraws_every_page_text() {
+        let pages: &[(&str, Draw)] = &[("graph", graph), ("ripple", ripple)];
+        for &(name, draw) in pages {
+            let mut shown = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 0, 0, 1, "test");
+            shown.1 = Some(snapshot);
+            draw(&mut shown).unwrap();
+            let snapshot = shown.1.take().unwrap();
+            let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+            let saved = Saved::parse(&raw).unwrap();
+            assert!(saved.texts().count() > 3, "{name}: too few strings");
+            let (redrawn, full, _) = redraw(&saved).unwrap();
+            assert!(full.is_none());
+            let lit = redrawn.0.iter().filter(|p| **p != Rgb565::BLACK).count();
+            let matching = redrawn
+                .0
+                .iter()
+                .zip(&shown.0)
+                .filter(|(r, s)| **r != Rgb565::BLACK && r == s)
+                .count();
+            assert!(lit > 100 && matching == lit, "{name}: {matching} of {lit}");
+        }
+    }
+
+    // A page saved as values must redraw the exact pixels the meter showed,
+    // or the PC pictures would silently disagree with the screen.
+    #[test]
+    fn snapshot_values_redraw_the_page_pixel_for_pixel() {
+        let pages: &[(&str, Draw)] = &[
+            ("overview", overview),
+            ("passthrough overview", passthrough_overview),
+            ("recording overview", recording_overview),
+            ("lines", lines),
+            ("energy", energy),
+            ("pd profiles", pd_profiles),
+            ("pps", pps_page),
+            ("avs", avs_page),
+            ("settings", settings),
+            ("qc2", qc2),
+            ("qc2 choosing", qc2_choosing),
+            ("qc2 no dcp", qc2_failed),
+            ("qc2 pd mode", qc2_pd_mode),
+            ("qc3", qc3),
+            ("qc3 untested", qc3_untested),
+            ("probe", probe),
+            ("probe no qc", probe_failed),
+            ("scp", scp),
+            ("scp output", scp_output),
+            ("scp failed", scp_failed),
+            ("scp probing", scp_probing),
+            ("fcp", fcp),
+            ("fcp choosing", fcp_choosing),
+            ("fcp failed", fcp_failed),
+            ("afc", afc),
+            ("afc untested", afc_untested),
+            ("calibration", calibration),
+            ("calibration zero", calibration_zero),
+        ];
+        for &(name, draw) in pages {
+            let mut shown = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            let passthrough = name == "passthrough overview" || name == "recording overview";
+            let level = match name {
+                "overview" | "passthrough overview" | "recording overview" => 0,
+                _ => 1,
+            };
+            snapshot.start(NOT_DETAIL, u8::from(passthrough) | level << 2, 0, 1, "test");
+            shown.1 = Some(snapshot);
+            draw(&mut shown).unwrap();
+            let snapshot = shown.1.take().unwrap();
+            let raw: Vec<u8> = snapshot.chunks(256).flatten().copied().collect();
+            let (redrawn, _, text) = redraw(&Saved::parse(&raw).unwrap()).unwrap();
+            assert!(shown.0 == redrawn.0, "{name}: pixels differ");
+            assert!(text.lines().count() > 3, "{name}: no text");
+        }
+    }
+
+    fn qc2_page(canvas: &mut Canvas, page: Qc2) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_qc2(
+            canvas,
+            &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn qc2_choosing(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: Some(firmware_core::buttons::Qc2Choice::Off),
+                request: Some(Voltage::V12),
+                mode: QcMode::Silent,
+                status: QcStatus::Active(Voltage::V12, Some(Outcome::Ignored)),
+                qc: probed(),
+            },
+        )
+    }
+
+    fn qc2_failed(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: None,
+                request: Some(Voltage::V9),
+                mode: QcMode::Plain,
+                status: QcStatus::Failed(qc_protocol::qc2::Failure::NotDcp),
+                qc: QcOffer::default(),
+            },
+        )
+    }
+
+    fn qc2_pd_mode(canvas: &mut Canvas) -> Result<()> {
+        qc2_page(
+            canvas,
+            Qc2 {
+                preview: None,
+                request: None,
+                mode: QcMode::Pd,
+                status: QcStatus::Off,
+                qc: QcOffer::default(),
+            },
+        )
+    }
+
+    fn qc3_untested(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_qc3(
+            canvas,
+            &tabs(Tab::Qc3, Level::Tabs, false, &mut strip),
+            &Qc3 {
+                target_mv: None,
+                adjusting: true,
+                mode: QcMode::Plain,
+                status: QcStatus::Entering,
+                qc: QcOffer::default(),
+                lines: None,
+                reading: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn probe(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_probe(
+            canvas,
+            &tabs(Tab::Qc3, Level::Tabs, false, &mut strip),
+            QcStatus::Detecting(qc_protocol::detect::Stage::StepUp(2)),
+        );
+        Ok(())
+    }
+
+    fn probe_failed(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_probe(
+            canvas,
+            &tabs(Tab::Qc2, Level::Tabs, false, &mut strip),
+            QcStatus::Failed(qc_protocol::qc2::Failure::NoEntry),
+        );
+        Ok(())
+    }
+
+    fn scp_page(canvas: &mut Canvas, page: ui::Scp) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_scp(
+            canvas,
+            &tabs(Tab::Scp, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn scp_output(canvas: &mut Canvas) -> Result<()> {
+        let mut selection = firmware_core::scp::Selection::new(scp_fixture_adapter())
+            .context("SCP fixture selection")?;
+        selection.reset_to(9_000, 2_000);
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: false,
+                mode: QcMode::Plain,
+                findings: Some(ScpFindings::Confirmed),
+                status: Some(single_wire_drive::Status::Output {
+                    output: single_wire_drive::Output::Scp(selection.output()),
+                    applied: true,
+                }),
+                selection: Some(selection),
+                focus: Some(firmware_core::buttons::PpsFocus::Current),
+                active: true,
+                reading: Some(Reading {
+                    mv: 9_020,
+                    ma: 1_480,
+                }),
+            },
+        )
+    }
+
+    fn scp_failed(canvas: &mut Canvas) -> Result<()> {
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: false,
+                mode: QcMode::Plain,
+                findings: Some(ScpFindings::Unverified),
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Wire(single_wire_protocols::Error::Crc),
+                )),
+                selection: None,
+                focus: None,
+                active: false,
+                reading: None,
+            },
+        )
+    }
+
+    fn scp_probing(canvas: &mut Canvas) -> Result<()> {
+        scp_page(
+            canvas,
+            ui::Scp {
+                probing: true,
+                mode: QcMode::Plain,
+                findings: None,
+                status: Some(single_wire_drive::Status::Reading),
+                selection: None,
+                focus: None,
+                active: false,
+                reading: None,
+            },
+        )
+    }
+
+    fn fcp_page(canvas: &mut Canvas, page: ui::Fcp) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_fcp(
+            canvas,
+            &tabs(Tab::Fcp, Level::Tabs, false, &mut strip),
+            &page,
+        );
+        Ok(())
+    }
+
+    fn fcp_choosing(canvas: &mut Canvas) -> Result<()> {
+        let adapter = single_wire_protocols::fcp::Adapter::new(&[5_000, 9_000], Some(18_500))
+            .context("FCP adapter")?;
+        fcp_page(
+            canvas,
+            ui::Fcp {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: Some(1),
+                adapter: Some(adapter),
+                request: Some(5_000),
+                status: Some(single_wire_drive::Status::Output {
+                    output: single_wire_drive::Output::Fcp(
+                        single_wire_protocols::fcp::Output::new(adapter, 5_000)
+                            .context("FCP output")?,
+                    ),
+                    applied: false,
+                }),
+            },
+        )
+    }
+
+    fn fcp_failed(canvas: &mut Canvas) -> Result<()> {
+        use single_wire_protocols::control::{ControlError, RequestError};
+        fcp_page(
+            canvas,
+            ui::Fcp {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: None,
+                adapter: None,
+                request: None,
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Control(ControlError::Request(RequestError::Power)),
+                )),
+            },
+        )
+    }
+
+    fn afc_untested(canvas: &mut Canvas) -> Result<()> {
+        let mut strip = Vec::new();
+        ui::draw_afc(
+            canvas,
+            &tabs(Tab::Afc, Level::Tabs, false, &mut strip),
+            &ui::Afc {
+                mode: QcMode::Plain,
+                probing: false,
+                preview: None,
+                adapter: None,
+                request: None,
+                status: Some(single_wire_drive::Status::Failed(
+                    single_wire_drive::Failure::Silent,
+                )),
+            },
+        );
+        Ok(())
+    }
+
+    fn calibration_zero(canvas: &mut Canvas) -> Result<()> {
+        let wizard = Wizard {
+            refusal: Some(firmware_core::calibration::Refusal::Load),
+            ..Wizard::new(Calibration::default())
+        };
+        ui::draw_calibration(
+            canvas,
+            &Header::Settings,
+            &wizard,
+            Some(Reading { mv: 5_000, ma: 120 }),
+        );
+        Ok(())
+    }
 
     // Moving the serial must preserve the stock format for erased, short and
     // full-width serial words, without truncating identification data.

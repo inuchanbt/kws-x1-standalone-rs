@@ -9,7 +9,7 @@ MEMORY
   /* Upper code region [0x44000, 0x62000): the release image's unpacker
    * programs it. The next six sectors are for screenshots. The sector at
    * 0x6e000 holds factory data that must never be erased.
-   * Matches firmware_image::UPPER_BASE/LOGGER_UPPER_END.
+   * Matches firmware_image::UPPER_BASE/CAPTURE_UPPER_END.
    */
   UPPER : ORIGIN = 0x00044000, LENGTH = 0x1e000
   /* SRAMH (32 KiB) upper half + SRAM1 (64 KiB). The origin leaves the original

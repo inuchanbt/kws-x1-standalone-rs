@@ -119,7 +119,7 @@ const GROUP_DOT_PITCH: i32 = 10;
 /// The group dots' centre line, level with the tab labels' capitals.
 const GROUP_DOT_Y: i32 = TITLE_BASELINE - 5;
 /// Button hint baseline, along the bottom edge.
-const HINT_BASELINE: i32 = 131;
+pub(crate) const HINT_BASELINE: i32 = 131;
 /// Card corner radius.
 const CORNER: Size = Size::new(5, 5);
 /// Gap between a number and its unit, in pixels.
@@ -493,8 +493,39 @@ impl Label {
     }
 }
 
-/// Draw `content` on its baseline and return the x just past it.
-fn text<D: DrawTarget<Color = Rgb565>>(
+/// A frame to draw on, which may also record the page for a snapshot.
+pub trait Target: DrawTarget<Color = Rgb565> {
+    /// Only logger builds record snapshots.
+    #[cfg_attr(not(feature = "logger"), allow(dead_code))]
+    fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot>;
+}
+
+/// Add a string [`text`] draws to `snapshot`. Kept out of line, so the
+/// logger build can link it into the upper region with the snapshot code.
+#[cfg(feature = "logger")]
+#[inline(never)]
+fn record(
+    snapshot: &mut firmware_core::snapshot::Snapshot,
+    font: &FontRenderer,
+    content: &str,
+    position: Point,
+    horizontal: HorizontalAlignment,
+    color: Rgb565,
+) {
+    let font_box = font.get_font_bounding_box(VerticalPosition::Baseline).size;
+    snapshot.text(
+        position.x,
+        position.y,
+        color.into_storage(),
+        (font_box.width, font_box.height),
+        horizontal as u8,
+        content,
+    );
+}
+
+/// Draw `content` on its baseline and return the x just past it, recording
+/// it in the target's snapshot, if any.
+fn text<D: Target>(
     target: &mut D,
     font: &FontRenderer,
     content: &str,
@@ -502,6 +533,10 @@ fn text<D: DrawTarget<Color = Rgb565>>(
     horizontal: HorizontalAlignment,
     color: Rgb565,
 ) -> i32 {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        record(snapshot, font, content, position, horizontal, color);
+    }
     // Glyph lookups cannot fail (unknown characters are skipped) and drawing
     // into the frame is infallible.
     font.render_aligned(
@@ -517,7 +552,7 @@ fn text<D: DrawTarget<Color = Rgb565>>(
     .map_or(position.x, |area| area.top_left.x + area.size.width as i32)
 }
 
-fn fill<D: DrawTarget<Color = Rgb565>>(
+fn fill<D: Target>(
     target: &mut D,
     shape: impl StyledDrawable<PrimitiveStyle<Rgb565>, Color = Rgb565>,
     color: Rgb565,
@@ -527,7 +562,7 @@ fn fill<D: DrawTarget<Color = Rgb565>>(
         .ok();
 }
 
-fn rule<D: DrawTarget<Color = Rgb565>>(target: &mut D, y: i32) {
+fn rule<D: Target>(target: &mut D, y: i32) {
     fill(
         target,
         Rectangle::new(Point::new(LEFT - 2, y), Size::new(WIDTH - 12, 1)),
@@ -537,7 +572,7 @@ fn rule<D: DrawTarget<Color = Rgb565>>(target: &mut D, y: i32) {
 
 /// The reset hold's sweep over `area`: `steps` of [`RESET_STEPS`] filled
 /// from the left, over the card's fill and under its text.
-fn sweep<D: DrawTarget<Color = Rgb565>>(target: &mut D, area: Rectangle, steps: u8) {
+fn sweep<D: Target>(target: &mut D, area: Rectangle, steps: u8) {
     let width = area.size.width * u32::from(steps) / u32::from(RESET_STEPS);
     fill(
         target,
@@ -550,7 +585,7 @@ fn sweep<D: DrawTarget<Color = Rgb565>>(target: &mut D, area: Rectangle, steps: 
 }
 
 /// A number followed by its unit.
-fn value_with_unit<D: DrawTarget<Color = Rgb565>>(
+fn value_with_unit<D: Target>(
     target: &mut D,
     font: &FontRenderer,
     value: &Label,
@@ -583,7 +618,7 @@ fn value_with_unit<D: DrawTarget<Color = Rgb565>>(
     inline(never),
     unsafe(link_section = ".text.meter_header")
 )]
-pub(crate) fn draw_header<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>) {
+pub(crate) fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
     rule(target, HEADER_RULE_Y);
     let &Header::Tabs {
         tabs,
@@ -681,7 +716,7 @@ pub(crate) fn draw_header<D: DrawTarget<Color = Rgb565>>(target: &mut D, header:
 
 /// The bottom hint: `content`, the page's own, unless Left/Right move
 /// between groups.
-fn hint<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, content: &str) {
+fn hint<D: Target>(target: &mut D, header: &Header<'_>, content: &str) {
     text(
         target,
         &PLAIN,
@@ -853,7 +888,7 @@ const FLOW_CHEVRONS: u32 = 3;
 /// An outlined card: an outline in `color` with `label` on its top edge,
 /// the edge cut away round the label. `steps` of the reset sweep fill the
 /// inside under the outline.
-fn outlined_card<D: DrawTarget<Color = Rgb565>>(
+fn outlined_card<D: Target>(
     target: &mut D,
     area: Rectangle,
     label: &str,
@@ -865,12 +900,7 @@ fn outlined_card<D: DrawTarget<Color = Rgb565>>(
 }
 
 /// A 1 px rounded outline round `area`, `corner` the corner radius.
-fn rounded_outline<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    area: Rectangle,
-    corner: Size,
-    color: Rgb565,
-) {
+fn rounded_outline<D: Target>(target: &mut D, area: Rectangle, corner: Size, color: Rgb565) {
     RoundedRectangle::with_equal_corners(area, corner)
         .draw_styled(&PrimitiveStyle::with_stroke(color, 1), target)
         .ok();
@@ -878,7 +908,7 @@ fn rounded_outline<D: DrawTarget<Color = Rgb565>>(
 
 /// An outline in `outline` with `label` in `color` on its top edge, the
 /// edge cut away round the label.
-fn labelled_outline<D: DrawTarget<Color = Rgb565>>(
+fn labelled_outline<D: Target>(
     target: &mut D,
     area: Rectangle,
     label: &str,
@@ -907,11 +937,11 @@ fn labelled_outline<D: DrawTarget<Color = Rgb565>>(
 
 /// The overview page.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_meter<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    header: &Header<'_>,
-    meter: &Meter,
-) {
+pub fn draw_meter<D: Target>(target: &mut D, header: &Header<'_>, meter: &Meter) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_meter(snapshot, meter);
+    }
     draw_header(target, header);
     let (volts, amps, power) = match meter.reading {
         // The meter works in either direction (charger on the plug or on the
@@ -1055,12 +1085,7 @@ fn scale_label(milli: u32) -> Label {
 /// amps and watts ("9.01/9.10V") in the overview's colours, dashes for
 /// either without a reading, spread across the card with equal gaps under
 /// a `NOW/MAX` label.
-fn graph_row<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    now: Option<Sample>,
-    max: Option<Sample>,
-    reset_hold: u8,
-) {
+fn graph_row<D: Target>(target: &mut D, now: Option<Sample>, max: Option<Sample>, reset_hold: u8) {
     let pair = |value: fn(Label, Sample) -> Label, blank: &[u8], unit: &[u8]| {
         let half = |sample: Option<Sample>, label: Label| match sample {
             Some(sample) => value(label, sample),
@@ -1117,7 +1142,7 @@ fn width(font: &FontRenderer, content: &str) -> i32 {
 /// to a round full scale above the window's highest second. `focus` is what Left/Right
 /// change, once opened; `reset_hold` the reset hold's progress.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_graph<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_graph<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     history: &History,
@@ -1225,7 +1250,7 @@ pub fn draw_graph<D: DrawTarget<Color = Rgb565>>(
 /// Plot column `index` of `columns` at `value` (none: a gap) against
 /// `scale`, as a line in `color` over a `tint` fill, joined to the
 /// `previous` column's point.
-fn plot_column<D: DrawTarget<Color = Rgb565>>(
+fn plot_column<D: Target>(
     target: &mut D,
     (index, value): (usize, Option<u32>),
     columns: usize,
@@ -1265,7 +1290,7 @@ const ENERGY_VALUE: i32 = outlined_value(ENERGY_CARD_HEIGHT, READING_INK);
 /// readings or peaks on the overview; `reset_hold` is the reset hold's
 /// progress over them.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_energy<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_energy<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     totals: Totals,
@@ -1273,6 +1298,10 @@ pub fn draw_energy<D: DrawTarget<Color = Rgb565>>(
     save_status: crate::energy_store::Status,
     reset_hold: u8,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_energy(snapshot, totals, memory, save_status, reset_hold);
+    }
     draw_header(target, header);
     let cards = [
         (
@@ -1320,7 +1349,7 @@ pub fn draw_energy<D: DrawTarget<Color = Rgb565>>(
 /// plug is on the left and the receptacle on the right; `flipped` (the frame
 /// turned 180 degrees) swaps them. Positive current runs from the receptacle
 /// to the plug (charger on the receptacle), negative the other way.
-fn flow<D: DrawTarget<Color = Rgb565>>(target: &mut D, ma: i32, flipped: bool, pulses: u32) {
+fn flow<D: Target>(target: &mut D, ma: i32, flipped: bool, pulses: u32) {
     if ma.unsigned_abs() < FLOW_MIN_MA {
         return;
     }
@@ -1425,10 +1454,7 @@ fn line_volts(lines: Option<LineVoltages>, mv: fn(&LineVoltages) -> u16) -> Labe
 
 /// Outlined cards each showing a reading in volts: area, accent, label and
 /// value.
-fn volt_cards<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    cards: &[(Rectangle, Rgb565, &str, Label)],
-) {
+fn volt_cards<D: Target>(target: &mut D, cards: &[(Rectangle, Rgb565, &str, Label)]) {
     for (area, color, label, value) in cards {
         outlined_card(target, *area, label, *color, 0);
         value_with_unit(
@@ -1444,11 +1470,11 @@ fn volt_cards<D: DrawTarget<Color = Rgb565>>(
 
 /// The line voltage page. `lines` is `None` before the first scan and after
 /// a failed one.
-pub fn draw_lines<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    header: &Header<'_>,
-    lines: Option<LineVoltages>,
-) {
+pub fn draw_lines<D: Target>(target: &mut D, header: &Header<'_>, lines: Option<LineVoltages>) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_lines(snapshot, lines);
+    }
     draw_header(target, header);
     let value = |mv| line_volts(lines, mv);
     volt_cards(
@@ -1483,11 +1509,7 @@ const RIPPLE_STATUS_GAP: i32 = 6;
 
 /// Estimated voltage scale and nominal clock-derived timebase, not calibration.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_ripple<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    header: &Header<'_>,
-    page: &Ripple<'_>,
-) {
+pub fn draw_ripple<D: Target>(target: &mut D, header: &Header<'_>, page: &Ripple<'_>) {
     use crate::line_adc::REFERENCE_MV;
     use firmware_core::ripple::{HORIZONTAL_DIVISIONS, Scale, VERTICAL_DIVISIONS};
     use firmware_core::spectrum::{self, FULL_HEIGHT};
@@ -1675,6 +1697,9 @@ pub fn draw_ripple<D: DrawTarget<Color = Rgb565>>(
         // Peak numbers at the foot of their bars, beside rather than over
         // the bar (a "1" would vanish into it), and over the trace so they
         // stay legible. Right of the bar, or left where the plot ends.
+        // Close peaks would print on top of each other, so a number that
+        // meets an earlier one moves up a row: (left, right, row) of each.
+        let mut placed = [(0, 0, 0); spectrum::PEAKS];
         for (index, position) in spectrum.peaks.iter().enumerate() {
             let Some(position) = *position else { break };
             let digit = [b'1' + index as u8];
@@ -1685,11 +1710,24 @@ pub fn draw_ripple<D: DrawTarget<Color = Rgb565>>(
             } else {
                 (x - 1, HorizontalAlignment::Right)
             };
+            let left = match alignment {
+                HorizontalAlignment::Left => x,
+                _ => x - width(&SMALL, digit),
+            };
+            let right = left + width(&SMALL, digit);
+            let mut row = 0;
+            while placed[..index]
+                .iter()
+                .any(|&(l, r, used)| used == row && left < r && l < right)
+            {
+                row += 1;
+            }
+            placed[index] = (left, right, row);
             text(
                 target,
                 &SMALL,
                 digit,
-                Point::new(x, BOTTOM - 2),
+                Point::new(x, BOTTOM - 2 - row * (SMALL_INK + 2)),
                 alignment,
                 SPECTRUM_LABEL,
             );
@@ -1774,14 +1812,14 @@ pub enum QcMode {
 
 /// A Quick Charge tab under a PD contract, which the charger then ignores:
 /// only how to switch.
-fn pd_mode<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>) {
+fn pd_mode<D: Target>(target: &mut D, header: &Header<'_>) {
     notice(target, "PD MODE", "the charger ignores QC under PD", GREEN);
     hint(target, header, "< > tabs  OK switch to QC, up to 20V");
 }
 
 /// A PD tab while this boot keeps PD silent for Quick Charge: only how to
 /// switch back, as [`pd_mode`] switches to Quick Charge.
-fn qc_mode<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>) {
+fn qc_mode<D: Target>(target: &mut D, header: &Header<'_>) {
     notice(target, "LEGACY MODE", "PD is off for QC / SCP", ORANGE);
     hint(target, header, "< > tabs  OK switch back to PD");
 }
@@ -2104,7 +2142,7 @@ pub struct Scp {
     pub reading: Option<Reading>,
 }
 
-pub fn draw_scp<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, scp: &Scp) {
+pub fn draw_scp<D: Target>(target: &mut D, header: &Header<'_>, scp: &Scp) {
     let Scp {
         probing,
         mode,
@@ -2112,6 +2150,10 @@ pub fn draw_scp<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'
         status,
         ..
     } = *scp;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_scp(snapshot, scp);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         notice(
@@ -2261,7 +2303,11 @@ pub struct Fcp {
 /// The FCP tab: the probe's result until it finds an adapter, then one row
 /// per voltage the adapter lists and an off row, laid out as the Quick
 /// Charge 2.0 tab.
-pub fn draw_fcp<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, page: &Fcp) {
+pub fn draw_fcp<D: Target>(target: &mut D, header: &Header<'_>, page: &Fcp) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_fcp(snapshot, page);
+    }
     // The rated power is the adapter's, shown once at its top voltage.
     let power = page
         .adapter
@@ -2310,7 +2356,11 @@ const AFC_LEVELS_MV: [u16; 2] = [
 
 /// The AFC tab, laid out as FCP's. These are request choices, not ratings
 /// discovered by detection; only VBUS confirms an applied output.
-pub fn draw_afc<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, page: &Afc) {
+pub fn draw_afc<D: Target>(target: &mut D, header: &Header<'_>, page: &Afc) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_afc(snapshot, page);
+    }
     let (pill, failure) = wire_progress(page.status);
     draw_levels(
         target,
@@ -2401,7 +2451,7 @@ fn wire_progress(
 
 /// The probe's result until it finds an adapter, then one row per voltage
 /// and an off row, laid out as the Quick Charge 2.0 tab.
-fn draw_levels<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, page: &Levels) {
+fn draw_levels<D: Target>(target: &mut D, header: &Header<'_>, page: &Levels) {
     let text = page.text;
     draw_header(target, header);
     if page.mode == QcMode::Pd {
@@ -2474,7 +2524,7 @@ pub struct Qc2 {
 /// voltage and an off row, the choice framed, the status on its row.
 /// Voltages the probe found the charger ignores are greyed out and cannot be
 /// chosen.
-pub fn draw_qc2<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, page: &Qc2) {
+pub fn draw_qc2<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc2) {
     let &Qc2 {
         preview,
         request,
@@ -2482,6 +2532,10 @@ pub fn draw_qc2<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'
         status,
         qc,
     } = page;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_qc2(snapshot, page);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         pd_mode(target, header);
@@ -2526,11 +2580,11 @@ pub fn draw_qc2<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'
 }
 
 /// The probe, on either Quick Charge tab: what it is asking the charger.
-pub fn draw_probe<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    header: &Header<'_>,
-    status: Status,
-) {
+pub fn draw_probe<D: Target>(target: &mut D, header: &Header<'_>, status: Status) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_probe(snapshot, header, status);
+    }
     draw_header(target, header);
     let step;
     let (title, detail, color) = match status {
@@ -2588,7 +2642,7 @@ pub struct Qc3 {
 
 /// The Quick Charge 3.0 tab, laid out as the PPS page: the step range, the
 /// target and the output, and the driven lines as measured.
-pub fn draw_qc3<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'_>, page: &Qc3) {
+pub fn draw_qc3<D: Target>(target: &mut D, header: &Header<'_>, page: &Qc3) {
     let &Qc3 {
         target_mv,
         adjusting,
@@ -2598,6 +2652,10 @@ pub fn draw_qc3<D: DrawTarget<Color = Rgb565>>(target: &mut D, header: &Header<'
         lines,
         reading,
     } = page;
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_qc3(snapshot, page);
+    }
     draw_header(target, header);
     if mode == QcMode::Pd {
         pd_mode(target, header);
@@ -2807,7 +2865,7 @@ pub fn qc_charger_lines(findings: Option<QcFindings>, mode: QcMode, section: u32
 /// Centred notice for a selector page with nothing to select.
 /// Startup found the upper code region missing or from another build: the
 /// PD stack cannot run, so only this screen is shown.
-pub fn draw_upper_missing<D: DrawTarget<Color = Rgb565>>(target: &mut D) {
+pub fn draw_upper_missing<D: Target>(target: &mut D) {
     notice(
         target,
         "PD CODE MISSING",
@@ -2817,10 +2875,14 @@ pub fn draw_upper_missing<D: DrawTarget<Color = Rgb565>>(target: &mut D) {
 }
 
 #[cfg(feature = "logger")]
+pub mod control_values;
+#[cfg(feature = "logger")]
 pub mod logger;
+#[cfg(feature = "logger")]
+pub mod values;
 
 #[cfg(feature = "screen-capture")]
-pub fn draw_capture_status<D: DrawTarget<Color = Rgb565>>(target: &mut D, message: &str) {
+pub fn draw_capture_status<D: Target>(target: &mut D, message: &str) {
     Rectangle::new(Point::new(0, 119), Size::new(WIDTH, 16))
         .into_styled(PrimitiveStyle::with_fill(BLACK))
         .draw(target)
@@ -2836,7 +2898,7 @@ pub fn draw_capture_status<D: DrawTarget<Color = Rgb565>>(target: &mut D, messag
 }
 
 #[cfg(feature = "screen-capture")]
-pub fn draw_usb_export<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_usb_export<D: Target>(
     target: &mut D,
     at_usb_voltage: bool,
     count: usize,
@@ -2859,7 +2921,7 @@ pub fn draw_usb_export<D: DrawTarget<Color = Rgb565>>(
 }
 
 #[cfg(feature = "screen-capture")]
-pub fn draw_capture_clear<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_capture_clear<D: Target>(
     target: &mut D,
     title: &str,
     detail: &str,
@@ -2867,7 +2929,7 @@ pub fn draw_capture_clear<D: DrawTarget<Color = Rgb565>>(
     notice(target, title, detail, YELLOW);
 }
 
-fn notice<D: DrawTarget<Color = Rgb565>>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
+fn notice<D: Target>(target: &mut D, title: &str, detail: &str, color: Rgb565) {
     text(
         target,
         &BOLD,
@@ -2899,7 +2961,7 @@ const ROW_PILL: Size = Size::new(52, 12);
 
 /// Selector row `row`: `title` in `color`, two details, framed while
 /// `selected`, and a status pill on the right.
-fn selector_row<D: DrawTarget<Color = Rgb565>>(
+fn selector_row<D: Target>(
     target: &mut D,
     row: usize,
     title: &str,
@@ -2949,12 +3011,11 @@ fn selector_row<D: DrawTarget<Color = Rgb565>>(
 /// The fixed PD profile selector. While `editing`, the previewed profile is
 /// framed; the contract in force is marked ACTIVE. Before the sink session
 /// has the charger's offer, the page only shows what is known.
-pub fn draw_fixed<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    header: &Header<'_>,
-    offer: &Offer,
-    editing: bool,
-) {
+pub fn draw_fixed<D: Target>(target: &mut D, header: &Header<'_>, offer: &Offer, editing: bool) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_offer(snapshot, values::FIXED, offer, &[editing as u8]);
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3042,7 +3103,7 @@ const CARD_TEXT_RIGHT: i32 = 4 + 232 - PAD;
 /// The ranges card, outlined in the page's `color`, around up to two lines;
 /// returns the voltage and current boxes' areas, filling the space down to
 /// the output card.
-fn range_card<D: DrawTarget<Color = Rgb565>>(
+fn range_card<D: Target>(
     target: &mut D,
     label: &str,
     color: Rgb565,
@@ -3079,12 +3140,7 @@ fn range_card<D: DrawTarget<Color = Rgb565>>(
 
 /// The output card: `line` on the left, `state` on the right, the card
 /// outlined in the state's colour.
-fn output_card<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    label: &str,
-    line: &str,
-    (state, color): (&str, Rgb565),
-) {
+fn output_card<D: Target>(target: &mut D, label: &str, line: &str, (state, color): (&str, Rgb565)) {
     outlined_card(target, OUTPUT_CARD, label, color, 0);
     text(
         target,
@@ -3106,13 +3162,23 @@ fn output_card<D: DrawTarget<Color = Rgb565>>(
 
 /// The PPS selector: the advertised ranges, the voltage and current boxes
 /// (the one Left/Right change is framed), and the live reading.
-pub fn draw_pps<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_pps<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     offer: &Offer,
     focus: Option<PpsFocus>,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_selector(
+            snapshot,
+            values::PPS,
+            offer,
+            focus.map_or(0, |f| f as u8 + 1),
+            live,
+        );
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3179,13 +3245,17 @@ pub fn draw_pps<D: DrawTarget<Color = Rgb565>>(
 /// The SPR/EPR AVS selector: the advertised ranges, the voltage box (framed while
 /// Left/Right change it), the current that voltage asks for, and the live
 /// reading. The meter asks for the most the range allows at the set voltage.
-pub fn draw_avs<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_avs<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     offer: &Offer,
     adjusting: bool,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_selector(snapshot, values::AVS, offer, adjusting as u8, live);
+    }
     draw_header(target, header);
     if offer.quick_charge {
         qc_mode(target, header);
@@ -3267,7 +3337,7 @@ fn set_values(set: Option<Supply>) -> (Label, Label) {
 
 /// One PPS/AVS/QC 3.0 value box: an outlined card, dim until Left/Right
 /// change it, then outlined in its colour with arrows.
-fn value_box<D: DrawTarget<Color = Rgb565>>(
+fn value_box<D: Target>(
     target: &mut D,
     area: Rectangle,
     label: &str,
@@ -3298,7 +3368,7 @@ fn value_box<D: DrawTarget<Color = Rgb565>>(
 
 /// The output card under the PPS/AVS boxes: the live output and whether
 /// the set level is the contract in force.
-fn supply_status<D: DrawTarget<Color = Rgb565>>(
+fn supply_status<D: Target>(
     target: &mut D,
     offer: &Offer,
     set: Option<Supply>,
@@ -3322,7 +3392,7 @@ fn supply_status<D: DrawTarget<Color = Rgb565>>(
 }
 
 /// Up and down arrows at a box's right edge: Right raises it, Left lowers it.
-fn arrows<D: DrawTarget<Color = Rgb565>>(target: &mut D, area: Rectangle, color: Rgb565) {
+fn arrows<D: Target>(target: &mut D, area: Rectangle, color: Rgb565) {
     let x = area.top_left.x + area.size.width as i32 - 10;
     let y = area.top_left.y + area.size.height as i32 / 2 + 6;
     fill(
@@ -3353,7 +3423,7 @@ const SETTINGS_PITCH: i32 = if cfg!(feature = "logger") { 14 } else { 16 };
 const SETTINGS_ROW_HEIGHT: u32 = SETTINGS_PITCH as u32 + 1;
 
 /// The frame round a settings value while Left/Right change it.
-fn value_frame<D: DrawTarget<Color = Rgb565>>(target: &mut D, left: i32, baseline: i32) {
+fn value_frame<D: Target>(target: &mut D, left: i32, baseline: i32) {
     rounded_outline(
         target,
         Rectangle::new(
@@ -3370,7 +3440,7 @@ const STATUS_BASELINE: i32 = 117;
 /// The settings page: the cursor row is highlighted, and the value being
 /// changed is framed.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_settings<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     settings: Settings,
@@ -3380,6 +3450,10 @@ pub fn draw_settings<D: DrawTarget<Color = Rgb565>>(
     // [`RESET_STEPS`].
     reset_hold: u8,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        values::record_settings(snapshot, settings, focus, save_status, reset_hold);
+    }
     draw_header(target, header);
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
@@ -3550,12 +3624,16 @@ const CALIBRATION_LIVE: i32 = 104;
 /// current and voltage steps an entry box starting at this meter's
 /// average, with the live reading under it. A refusal shows in orange.
 #[cfg_attr(any(feature = "logger", feature = "screen-capture"), inline(never))]
-pub fn draw_calibration<D: DrawTarget<Color = Rgb565>>(
+pub fn draw_calibration<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     wizard: &Wizard,
     live: Option<Reading>,
 ) {
+    #[cfg(feature = "logger")]
+    if let Some(snapshot) = target.snapshot() {
+        control_values::record_calibration(snapshot, wizard, live);
+    }
     draw_header(target, header);
     let (title, detail, (unit, color), hint_text) = match wizard.step {
         Step::Zero => (
@@ -3658,12 +3736,7 @@ pub fn draw_calibration<D: DrawTarget<Color = Rgb565>>(
 
 /// One bar per brightness level, rising left to right, lit up to `level`;
 /// framed while being changed.
-fn brightness_bars<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    baseline: i32,
-    level: u8,
-    editing: bool,
-) {
+fn brightness_bars<D: Target>(target: &mut D, baseline: i32, level: u8, editing: bool) {
     let left = 160;
     if editing {
         value_frame(target, left - 6, baseline);
@@ -3718,13 +3791,7 @@ const SCROLL_THUMB_MIN: u32 = 8;
 
 /// A scrollbar on `SCROLL_TRACK` for `visible` of `total` rows from row
 /// `first`; nothing when every row fits.
-fn scrollbar<D: DrawTarget<Color = Rgb565>>(
-    target: &mut D,
-    total: u32,
-    visible: u32,
-    first: u32,
-    color: Rgb565,
-) {
+fn scrollbar<D: Target>(target: &mut D, total: u32, visible: u32, first: u32, color: Rgb565) {
     let end = total.saturating_sub(visible);
     if end == 0 {
         return;
@@ -3747,8 +3814,9 @@ fn scrollbar<D: DrawTarget<Color = Rgb565>>(
 /// row `top`, with a scrollbar lit while `scrolling`. Rows are [`Lines`]
 /// wide, or up to [`WIDE_COLUMNS`]. Share the renderer between pages with
 /// the same row width rather than compiling it for each section iterator.
+/// Each section is also added to the target's snapshot, if any.
 #[inline(never)]
-pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
+pub fn draw_detail<D: Target, const WIDTH: usize>(
     target: &mut D,
     header: &Header<'_>,
     page: Detail,
@@ -3762,6 +3830,10 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     let mut rows = 0u16;
     let mut view = ListView::default();
     for (section, lines) in sections.enumerate() {
+        #[cfg(feature = "logger")]
+        if let Some(snapshot) = target.snapshot() {
+            snapshot.section(&lines);
+        }
         for (index, line) in lines.iter().enumerate() {
             let mut printable = [b' '; WIDTH];
             for (cell, &byte) in printable.iter_mut().zip(line) {
@@ -3828,7 +3900,7 @@ pub fn draw_detail<D: DrawTarget<Color = Rgb565>, const WIDTH: usize>(
     view
 }
 
-fn draw_detail_line<D: DrawTarget<Color = Rgb565>>(
+fn draw_detail_line<D: Target>(
     target: &mut D,
     line: &str,
     baseline: i32,
@@ -3883,6 +3955,11 @@ impl OriginDimensions for DetailBand<'_> {
     fn size(&self) -> Size {
         Size::new(WIDTH, ROW_HEIGHT as u32)
     }
+}
+
+#[cfg(feature = "screen-capture")]
+impl Target for DetailBand<'_> {
+    fn snapshot(&mut self) -> Option<&mut firmware_core::snapshot::Snapshot> { None }
 }
 
 #[cfg(feature = "screen-capture")]

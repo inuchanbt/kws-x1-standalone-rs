@@ -151,7 +151,9 @@ fn record() -> Option<Packed> {
 }
 
 /// Last permitted upper-sector boundary for this unpacker build.
-const INSTALL_UPPER_END: u32 = if cfg!(any(feature = "logger", feature = "screen-capture")) {
+const INSTALL_UPPER_END: u32 = if cfg!(feature = "screen-capture") {
+    firmware_image::CAPTURE_UPPER_END
+} else if cfg!(feature = "logger") {
     firmware_image::LOGGER_UPPER_END
 } else {
     UPPER_END

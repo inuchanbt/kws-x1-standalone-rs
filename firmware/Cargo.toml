@@ -1,6 +1,6 @@
 [package]
 name = "firmware"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 description = "Async meter and USB PD firmware."
 license = "MIT OR Apache-2.0"
@@ -44,7 +44,7 @@ cable-log = []
 flash-probe = []
 # Unpacker only: take the upper region from the flasher over USB.
 usb-install = ["dep:usb-device"]
-logger = ["dep:usb-device", "firmware-core/logger"]
+logger = ["dep:git-version", "dep:usb-device", "firmware-core/logger"]
 
 [dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
@@ -59,6 +59,7 @@ embedded-hal-async.workspace = true
 firmware-core.workspace = true
 firmware-image.workspace = true
 fusb302-pd.workspace = true
+git-version = { workspace = true, optional = true }
 hc32f460-pac = { workspace = true, features = ["rt"] }
 panic-halt.workspace = true
 qc-protocol.workspace = true

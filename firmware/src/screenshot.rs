@@ -15,7 +15,7 @@ use firmware_core::screenshot_report::{HEADER_RGB_BYTES, encode_report};
 use crate::{I2C3, flash, render::Frame, ui};
 use firmware_core::capture_boot;
 
-const START: usize = firmware_image::LOGGER_UPPER_END as usize;
+const START: usize = firmware_image::CAPTURE_UPPER_END as usize;
 const END: usize = 0x6e000;
 const LEGACY_BASES: [usize; 2] = [START, START + 3 * flash::SECTOR];
 const OWNER: u32 = 0x3243_5358;

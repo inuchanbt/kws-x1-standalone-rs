@@ -1197,7 +1197,7 @@ async fn meter_task(
     if !upper_installed {
         let frame = unsafe { &mut *(fb as *mut Frame) };
         render::clear(frame);
-        ui::draw_upper_missing(&mut Canvas(frame));
+        ui::draw_upper_missing(&mut Canvas(frame, None));
         unsafe {
             panel::flush(fb, current_rotation).await;
         }
@@ -1494,7 +1494,7 @@ async fn meter_task(
                     let observation = latest_observation();
                     let reading = reading(last_raw_v, last_raw_i, input.settings.calibration);
                     ui::draw_meter(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Meter {
                             reading,
@@ -1518,7 +1518,7 @@ async fn meter_task(
                 }
                 View::Graph(focus) => {
                     ui::draw_graph(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &power_history,
                         input.graph_trace,
@@ -1529,7 +1529,7 @@ async fn meter_task(
                 }
                 View::Energy => {
                     ui::draw_energy(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         energy.totals,
                         energy_memory,
@@ -1538,11 +1538,11 @@ async fn meter_task(
                     );
                 }
                 View::Lines => {
-                    ui::draw_lines(&mut Canvas(frame), &header, lines);
+                    ui::draw_lines(&mut Canvas(frame, None), &header, lines);
                 }
                 View::Ripple => {
                     ui::draw_ripple(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Ripple {
                             reading: ripple_reading.as_ref(),
@@ -1564,7 +1564,7 @@ async fn meter_task(
                         .filter(|(attempt, _)| *attempt == input.scp_attempt)
                         .map(|(_, status)| status);
                     ui::draw_scp(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Scp {
                             probing,
@@ -1590,7 +1590,7 @@ async fn meter_task(
                 }
                 View::Fcp { probing, preview } => {
                     ui::draw_fcp(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Fcp {
                             mode: qc_mode(latest_observation()),
@@ -1609,7 +1609,7 @@ async fn meter_task(
                 }
                 View::Afc { probing, preview } => {
                     ui::draw_afc(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Afc {
                             mode: qc_mode(latest_observation()),
@@ -1629,7 +1629,7 @@ async fn meter_task(
                 View::Qc2(preview) => {
                     let mode = qc_mode(latest_observation());
                     ui::draw_qc2(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Qc2 {
                             preview,
@@ -1641,12 +1641,12 @@ async fn meter_task(
                     );
                 }
                 View::Probe => {
-                    ui::draw_probe(&mut Canvas(frame), &header, qc_status);
+                    ui::draw_probe(&mut Canvas(frame, None), &header, qc_status);
                 }
                 View::Qc3 { adjusting } => {
                     let mode = qc_mode(latest_observation());
                     ui::draw_qc3(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &ui::Qc3 {
                             target_mv: input.trigger.and_then(QcTarget::steps),
@@ -1661,7 +1661,7 @@ async fn meter_task(
                 }
                 View::Fixed { choosing } => {
                     ui::draw_fixed(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &pd::offer(&latest_observation()),
                         choosing,
@@ -1669,7 +1669,7 @@ async fn meter_task(
                 }
                 View::Pps(focus) => {
                     ui::draw_pps(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &pd::offer(&latest_observation()),
                         focus,
@@ -1678,7 +1678,7 @@ async fn meter_task(
                 }
                 View::Avs { adjusting } => {
                     ui::draw_avs(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &pd::offer(&latest_observation()),
                         adjusting,
@@ -1687,7 +1687,7 @@ async fn meter_task(
                 }
                 View::Settings(button_logic::SettingsFocus::Calibrate(wizard)) => {
                     ui::draw_calibration(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         &wizard,
                         reading(last_raw_v, last_raw_i, wizard.pending),
@@ -1695,7 +1695,7 @@ async fn meter_task(
                 }
                 View::Settings(focus) => {
                     ui::draw_settings(
-                        &mut Canvas(frame),
+                        &mut Canvas(frame, None),
                         &header,
                         input.settings,
                         focus,
@@ -1888,7 +1888,7 @@ async fn meter_task(
                         Status::TooLarge => "CAPTURE TOO LARGE",
                         Status::Saving | Status::Idle => "",
                     };
-                    ui::draw_capture_status(&mut Canvas(frame), message);
+                    ui::draw_capture_status(&mut Canvas(frame, None), message);
                 }
                 let frame_start = Instant::now();
                 frame_shown = unsafe { panel::flush(fb, current_rotation).await }
@@ -1930,7 +1930,7 @@ fn present_detail(
     report_version: Option<u32>,
 ) -> PresentedDetail {
     if let Some(version) = report_version {
-        ui::draw_header(&mut Canvas(frame), header);
+        ui::draw_header(&mut Canvas(frame, None), header);
         let size = screenshot::stage_report(frame, detail, sections);
         let result =
             if detail == Detail::Cable && version != CABLE_SVID_VERSION.load(Ordering::Relaxed) {
@@ -1941,7 +1941,7 @@ fn present_detail(
         PresentedDetail::Report(result)
     } else {
         PresentedDetail::Screen(ui::draw_detail(
-            &mut Canvas(frame),
+            &mut Canvas(frame, None),
             header,
             detail,
             sections,
@@ -1979,7 +1979,7 @@ async fn clear_screenshots(inputs: &[InputPin; 4], reclaim: bool) {
     let frame = unsafe { &mut *fb.cast::<Frame>() };
     render::clear(frame);
     ui::draw_capture_clear(
-        &mut Canvas(frame),
+        &mut Canvas(frame, None),
         if reclaim {
             "RECLAIM 5 SECTORS?"
         } else {
@@ -2027,7 +2027,7 @@ async fn clear_screenshots(inputs: &[InputPin; 4], reclaim: bool) {
     };
     let frame = unsafe { &mut *fb.cast::<Frame>() };
     render::clear(frame);
-    ui::draw_capture_clear(&mut Canvas(frame), title, "unplug to restart");
+    ui::draw_capture_clear(&mut Canvas(frame, None), title, "unplug to restart");
     unsafe { panel::flush(fb, Orientation::Normal).await };
 }
 
@@ -2315,7 +2315,7 @@ async fn main(spawner: Spawner) {
                     } else {
                         0
                     };
-                    ui::draw_usb_export(&mut Canvas(frame), at_usb_voltage, count);
+                    ui::draw_usb_export(&mut Canvas(frame, None), at_usb_voltage, count);
                     panel::flush(fb, Orientation::Normal).await;
                 }
                 if at_usb_voltage {

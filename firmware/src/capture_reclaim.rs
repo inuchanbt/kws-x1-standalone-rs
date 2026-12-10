@@ -5,7 +5,7 @@ use hc32f460_pac::{Hash, Pwc};
 
 const BASES: [usize; 5] = [0x62000, 0x64000, 0x66000, 0x68000, 0x6a000];
 const _: () =
-    assert!(BASES[0] == firmware_image::LOGGER_UPPER_END as usize && BASES[4] + SECTOR == 0x6c000);
+    assert!(BASES[0] == firmware_image::CAPTURE_UPPER_END as usize && BASES[4] + SECTOR == 0x6c000);
 type Fingerprints = [[u8; 32]; BASES.len()];
 
 const EXPECTED: Option<Fingerprints> = match option_env!("KWS_X1_RECLAIM_SHA256") {
