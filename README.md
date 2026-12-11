@@ -1,6 +1,6 @@
 # kws-x1-standalone-rs
 
-**[Screen Capture v0.13.1-capture.1](https://github.com/inuchanbt/kws-x1-standalone-rs/releases/tag/firmware-v0.13.1-capture.1).** The [capture guide](docs/SCREEN-CAPTURE.md) covers BMP export, the measured flash budget and the Windows split package. For Charging Logs see the upstream firmware documentation below.
+**[Screen Capture v0.14.0-capture.1](https://github.com/inuchanbt/kws-x1-standalone-rs/releases/tag/firmware-v0.14.0-capture.1).** The [capture guide](docs/SCREEN-CAPTURE.md) covers BMP export, the measured flash budget and the Windows split package. For Charging Logs see the upstream firmware documentation below.
 
 Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
