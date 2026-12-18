@@ -1,6 +1,6 @@
 # kws-x1-standalone-rs
 
-**Private Screen Capture v0.15.0 trial** · [Build, storage limits and test scope](docs/SCREEN-CAPTURE.md). The optional `screen-capture` profile exports BMP files directly. The guide below describes upstream Charging Logs. Hardware checks are pending.
+**[Screen Capture v0.15.0-capture.1](https://github.com/inuchanbt/kws-x1-standalone-rs/releases/tag/firmware-v0.15.0-capture.1)** · [Windows installation, BMP export and hardware checks](docs/SCREEN-CAPTURE.md). Use the matching flasher and single X1C in the Windows ZIP. The guide below describes upstream Charging Logs.
 
 Open Rust firmware for the **KOWSI KWS-X1** USB-C power meter. Replaces the
 meter’s application while keeping the factory USB bootloader intact. Not
