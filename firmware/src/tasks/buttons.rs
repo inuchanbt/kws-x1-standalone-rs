@@ -48,6 +48,8 @@ pub async fn button_task(
     } else {
         button_logic::Navigation::new(Page::default(), saved)
     };
+    #[cfg(feature = "screen-capture")]
+    navigation.enable_screen_capture();
     let input_sender = BUTTON_STATE.sender();
     let mut release = QC_STATUS.anon_receiver();
     let mut orientation_updates = ORIENTATION.anon_receiver();

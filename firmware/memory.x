@@ -40,6 +40,8 @@ SECTIONS
  * now in SRAM2: keep the stack (and the unused heap start) in RAM. */
 _stack_end = __euninit;
 __sheap = __euninit;
+ASSERT(!DEFINED(__screen_capture_image) || _stack_start - _stack_end >= 0xa000,
+       "less than 40 KiB of stack remains for capture");
 
 /* The PD stack, protocol crates and FFT tables (selected by their v0
  * crate/module roots in per-symbol section names) run from the upper region.
@@ -52,7 +54,9 @@ SECTIONS
   .upper : ALIGN(4)
   {
     __supper = .;
-    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
+    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task*);
+    /* The build selects the legacy protocol functions that fit this profile. */
+    INCLUDE upper-protocols.x
     *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
@@ -62,6 +66,8 @@ SECTIONS
     *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord*);
     . = ALIGN(4);
     __eupper = .;
+    ASSERT(!DEFINED(__screen_capture_image) || __eupper <= 0x62000,
+           "upper region overlaps BMP sectors");
     /* Logger builds reserve the erase sectors starting at LOGGER_UPPER_END. */
     ASSERT(!DEFINED(__logger_image) || __eupper <= 0x64000,
            "upper region overlaps charging log sectors");

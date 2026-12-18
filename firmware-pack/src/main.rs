@@ -231,11 +231,15 @@ fn fill_record(app: &mut [u8], magic: &[u32; 2], unset: u32, fields: &[u32]) -> 
 /// Flash images of an ELF's loadable bytes, laid out from their load
 /// addresses with zero gaps: the application from `APP_BASE` and the upper
 /// region from `UPPER_BASE` (empty when it has none).
-fn split(elf_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, bool)> {
+fn split(elf_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, u32)> {
     let file = ElfFile32::<Endianness>::parse(elf_bytes).context("Parsing ELF")?;
     let endian = file.endian();
     let logger = file.symbol_by_name(image::LOGGER_ELF_MARKER).is_some();
-    let upper_end = if logger {
+    let capture = file.symbol_by_name(image::CAPTURE_ELF_MARKER).is_some();
+    ensure!(!(capture && logger), "Conflicting storage markers in ELF");
+    let upper_end = if capture {
+        image::CAPTURE_UPPER_END
+    } else if logger {
         image::LOGGER_UPPER_END
     } else {
         UPPER_END
@@ -267,7 +271,7 @@ fn split(elf_bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, bool)> {
         }
         image[at..stop].copy_from_slice(data);
     }
-    Ok((app, upper, logger))
+    Ok((app, upper, upper_end))
 }
 
 /// Filter Thumb-2 `BL` displacements and compress as a raw LZMA2 stream.
@@ -340,11 +344,11 @@ fn release(
     usb_unpacker: Option<&Path>,
     mut usb: bool,
 ) -> Result<(Vec<u8>, Application, Release, Option<UsbSection>)> {
-    let (main, upper, logger) = split(firmware).context("Splitting the firmware")?;
+    let (main, upper, firmware_limit) = split(firmware).context("Splitting the firmware")?;
     let (mut main, upper) = (whole_words(main), whole_words(upper));
     ensure!(!upper.is_empty(), "The firmware has no upper region");
     ensure!(
-        upper.len() <= (UPPER_END - UPPER_BASE) as usize,
+        upper.len() <= (firmware_limit - UPPER_BASE) as usize,
         "The upper region exceeds its flash range"
     );
     let upper_id = [u32::try_from(upper.len())?, region_hash(&upper)];
@@ -354,13 +358,17 @@ fn release(
     );
     let application = check_application(&main)?;
 
-    let (mut content, unpacker_upper, mut guarded) =
+    let (mut content, unpacker_upper, upper_limit) =
         split(unpacker).context("Splitting the unpacker")?;
     ensure!(
         unpacker_upper.is_empty(),
         "The unpacker must not run code from the upper region"
     );
     check_unpacker(&content)?;
+    ensure!(
+        firmware_limit == upper_limit,
+        "Firmware and unpacker must have matching storage boundaries"
+    );
     let mut upper_packed = if usb { Vec::new() } else { deflate(&upper)? };
     let main_packed = deflate(&main)?;
     let standalone_bytes =
@@ -373,7 +381,7 @@ fn release(
             );
         };
         let elf = fs::read(path).context("Reading USB unpacker ELF")?;
-        let (candidate, candidate_upper, candidate_guarded) =
+        let (candidate, candidate_upper, candidate_limit) =
             split(&elf).context("Splitting the USB unpacker")?;
         ensure!(
             candidate_upper.is_empty(),
@@ -381,23 +389,17 @@ fn release(
         );
         check_unpacker(&candidate)?;
         content = candidate;
-        guarded = candidate_guarded;
+        ensure!(
+            firmware_limit == candidate_limit,
+            "Firmware and USB unpacker must have matching storage boundaries"
+        );
         upper_packed.clear();
         usb = true;
     }
-    ensure!(
-        !logger || guarded,
-        "Logger firmware requires an unpacker from the same firmware version"
-    );
-    let upper_limit = if guarded {
-        image::LOGGER_UPPER_END
-    } else {
-        UPPER_END
-    };
     let upper_capacity = (upper_limit - UPPER_BASE) as usize;
     ensure!(
         upper.len() <= upper_capacity,
-        "The upper region overlaps the charging log sectors"
+        "The upper region overlaps reserved storage"
     );
     let unpacker_bytes = content.len();
     let marker = words(&UNPACKER_MAGIC);

@@ -3,7 +3,8 @@ name: firmware
 on:
   push:
     branches: [main]
-    tags: ['firmware-v[0-9]+.*']
+    # Capture tags must never publish the default Charging Logs artifact.
+    tags: ['firmware-v[0-9]+.*', '!firmware-v*-capture*']
   pull_request:
   workflow_dispatch:
 
@@ -51,7 +52,8 @@ jobs:
           cargo test --locked -p firmware-image --lib
           cargo test --locked -p firmware-pack --test cli
           cargo test --locked -p fusb302-session --lib --tests
-          cargo test --locked -p firmware-core --lib --tests
+          cargo test --locked -p firmware-core --lib --tests --features capture-backup
+          cargo test --locked -p meter-ui --test capture_images --features screen-capture
           cargo test --locked -p log-viewer --lib --example screens
       - name: Build firmware and both unpackers
         if: matrix.task == 'firmware'

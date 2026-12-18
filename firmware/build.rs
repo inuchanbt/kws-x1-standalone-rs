@@ -10,6 +10,7 @@ fn main() -> std::io::Result<()> {
     // Cargo supplies OUT_DIR for build scripts.
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo must provide OUT_DIR"));
     let usb = env::var_os("CARGO_FEATURE_USB_INSTALL").is_some();
+    let capture = env::var_os("CARGO_FEATURE_SCREEN_CAPTURE").is_some();
     for (bin, layout) in LAYOUTS {
         let layout = if usb && bin == "unpacker" {
             USB_UNPACKER
@@ -19,11 +20,25 @@ fn main() -> std::io::Result<()> {
         let dir = out.join(bin);
         fs::create_dir_all(&dir)?;
         fs::copy(layout, dir.join("memory.x"))?;
+        if bin == "firmware" {
+            let sections = if capture {
+                "upper-capture.x"
+            } else {
+                "upper-logger.x"
+            };
+            fs::copy(sections, dir.join("upper-protocols.x"))?;
+            println!("cargo:rerun-if-changed={sections}");
+        }
         println!("cargo:rustc-link-arg-bin={bin}=-L{}", dir.display());
         println!("cargo:rerun-if-changed={layout}");
     }
     // Marker consumed by memory.x and firmware-pack; not a flash payload.
-    println!("cargo:rustc-link-arg-bins=--defsym=__logger_image=1");
+    let marker = if capture {
+        "__screen_capture_image"
+    } else {
+        "__logger_image"
+    };
+    println!("cargo:rustc-link-arg-bins=--defsym={marker}=1");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rerun-if-changed=build.rs");
     Ok(())

@@ -603,10 +603,10 @@ impl<'a> Disk<'a> {
         let free: [bool; SECTORS] = core::array::from_fn(|i| sector_free(self.sectors, i));
         out[b"LOG STORAGE\r\nFREE SECTORS: ".len()] =
             b'0' + free.iter().filter(|&&f| f).count() as u8;
-        for i in 0..SECTORS {
+        for (i, is_free) in free.into_iter().enumerate() {
             let mut row = *b"0      UNKNOWN 0000000000 0000\r\n";
             row[0] = b'1' + i as u8;
-            let kind: &[u8; 7] = if free[i] {
+            let kind: &[u8; 7] = if is_free {
                 b"FREE   "
             } else if valid_header(self.sectors[i]).is_some() {
                 match stream(self.sectors[i]) {

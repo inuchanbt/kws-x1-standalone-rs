@@ -20,6 +20,8 @@ test = false
 bench = false
 
 [features]
+# Direct BMP export replaces the on-device charging journal and Page Snapshots.
+screen-capture = ["meter-ui/screen-capture"]
 i2c-rx-poll-diagnostic = ["hc32f460-hal/i2c-rx-poll-diagnostic"]
 # Hold Rd without starting a sink session; no GoodCRC or transmit.
 pd-hold-diagnostic = []

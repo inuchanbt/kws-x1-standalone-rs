@@ -20,8 +20,12 @@ use crate::bus::{
 use crate::flash_log;
 #[cfg(feature = "flash-probe")]
 use crate::flash_probe;
+#[cfg(not(feature = "screen-capture"))]
+use crate::logger;
 use crate::panel::{self, Orientation};
 use crate::render::{self, Canvas, Counters, Frame};
+#[cfg(feature = "screen-capture")]
+use crate::screenshot::Display;
 #[cfg(feature = "cable-log")]
 use crate::stall;
 use crate::tasks::screen_orientation;
@@ -30,7 +34,7 @@ use crate::{
     DETAIL_VIEW, FAULT, FCP_RESULT, FRAME_MS, IRQ_REG_FAILURES, LINE_VOLTAGES, METER_MEAN,
     METER_READ_PERIOD, METER_TICK_MS, ORIENTATION, PULSES, QC_STATUS, RIPPLE, SCP_RESULT,
     SETTINGS_SAVE, TEMPERATURE, WindowPeak, backlight_compare, dm_sniff, energy_store, flash,
-    framebuffer, ina226, latest_observation, logger, pd, protocol, qc_drive, reset_flags,
+    framebuffer, ina226, latest_observation, pd, protocol, qc_drive, reset_flags,
     single_wire_drive, stack_use, storage_diag, ui,
 };
 
@@ -216,8 +220,12 @@ pub async fn meter_task(
     let mut last_pulse = None;
     let detail_sender = DETAIL_VIEW.sender();
     let mut frame_time = WindowPeak::new(&FRAME_MS);
+    #[cfg(not(feature = "screen-capture"))]
     let mut journal = logger::Writer::new();
+    #[cfg(not(feature = "screen-capture"))]
     let mut snapshots = logger::Snapshots::new();
+    #[cfg(feature = "screen-capture")]
+    let mut display = Display::default();
 
     // Without this build's upper region the pages would call the PD stack's
     // missing code: show only the notice.
@@ -233,6 +241,7 @@ pub async fn meter_task(
         }
     }
 
+    #[cfg(not(feature = "screen-capture"))]
     if saved.log_enabled {
         // Auto-resumed sessions use boot-relative time, including PD packets
         // buffered before the display was ready.
@@ -249,21 +258,28 @@ pub async fn meter_task(
 
         // The input task owns debounce/navigation, independently of this frame.
         if let Some(update) = input_updates.try_changed() {
-            let enabled = update.settings.log_enabled;
-            if input.settings.log_enabled != enabled {
-                if enabled {
-                    journal.start(now.as_millis());
-                } else {
-                    journal.flush(now.as_millis(), false).await;
+            #[cfg(not(feature = "screen-capture"))]
+            {
+                let enabled = update.settings.log_enabled;
+                if input.settings.log_enabled != enabled {
+                    if enabled {
+                        journal.start(now.as_millis());
+                    } else {
+                        journal.flush(now.as_millis(), false).await;
+                    }
+                }
+                if input.snapshot != update.snapshot {
+                    snapshots.request();
+                }
+                if input.logs_clear != update.logs_clear {
+                    journal
+                        .clear(enabled, latest_observation().pc13_high == Some(true))
+                        .await;
                 }
             }
+            #[cfg(feature = "screen-capture")]
             if input.snapshot != update.snapshot {
-                snapshots.request();
-            }
-            if input.logs_clear != update.logs_clear {
-                journal
-                    .clear(enabled, latest_observation().pc13_high == Some(true))
-                    .await;
+                display.request(update.full_page);
             }
             input = update;
             // A fresh QC result supersedes the previous boot's full scan.
@@ -276,6 +292,7 @@ pub async fn meter_task(
             }
             dirty = true;
         }
+        #[cfg(not(feature = "screen-capture"))]
         if logger::FLUSH_FOR_RESTART.try_take().is_some() {
             journal.flush(now.as_millis(), true).await;
             logger::RESTART_READY.signal(());
@@ -368,9 +385,12 @@ pub async fn meter_task(
             }
             METER_MEAN.sender().send(average.mean());
             let read_ms = Instant::now().as_millis();
-            let old = journal.message();
-            journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
-            dirty |= old != journal.message();
+            #[cfg(not(feature = "screen-capture"))]
+            {
+                let old = journal.message();
+                journal.sample(read_ms, sample.map(|r| (r.mv, r.ma))).await;
+                dirty |= old != journal.message();
+            }
             energy.sample(
                 read_ms,
                 sample.map(|reading| (reading.mv, reading.ma)),
@@ -508,16 +528,33 @@ pub async fn meter_task(
             dirty |= view == View::Overview;
         }
 
+        #[cfg(feature = "screen-capture")]
+        {
+            dirty |= display.refresh(now);
+            if !display.can_draw() {
+                // Sampling and energy tracking continue throughout each save.
+                dirty |= changed;
+                Timer::after_millis(METER_TICK_MS).await;
+                continue;
+            }
+        }
         if dirty || changed {
+            #[cfg(feature = "screen-capture")]
+            display.prepare().await;
             dirty = false;
             // SAFETY: this task is the sole framebuffer owner.
             let frame = unsafe { &mut *(fb as *mut Frame) };
             let mut tabs = [Tab::default(); MAX_TABS];
             let header = header(page, input.passthrough, &mut tabs);
             render::clear(frame);
+            #[cfg(not(feature = "screen-capture"))]
             let snapshot = snapshots.begin(page, input.passthrough, secs);
+            #[cfg(feature = "screen-capture")]
+            let snapshot = None;
             let canvas = &mut Canvas(frame, snapshot);
-            if let Some(detail_view) = draw_view(
+            let presented = draw_view(
+                #[cfg(feature = "screen-capture")]
+                &mut display,
                 canvas,
                 &header,
                 view,
@@ -548,20 +585,30 @@ pub async fn meter_task(
                     current_rotation,
                     pulse_now,
                     pulses,
+                    #[cfg(not(feature = "screen-capture"))]
                     journal: &journal,
                 },
-            ) {
+            );
+            #[cfg(feature = "screen-capture")]
+            if display.staged() {
+                dirty = true;
+                continue;
+            }
+            if let Some(detail_view) = presented {
                 detail_sender.send_if_modified(|current| {
                     let changed = *current != Some(detail_view);
                     *current = Some(detail_view);
                     changed
                 });
             }
+            #[cfg(not(feature = "screen-capture"))]
             snapshots.finish(frame, secs);
+            #[cfg(feature = "screen-capture")]
+            display.toast(frame);
             let frame_start = Instant::now();
-            unsafe {
-                panel::flush(fb, current_rotation).await;
-            }
+            let _flushed = unsafe { panel::flush(fb, current_rotation).await };
+            #[cfg(feature = "screen-capture")]
+            display.flushed(_flushed, page);
             frame_time.add(Instant::now(), frame_start.elapsed().as_millis() as u32);
         }
 
@@ -597,12 +644,14 @@ struct FrameState<'a> {
     current_rotation: Orientation,
     pulse_now: Rgb565,
     pulses: u32,
+    #[cfg(not(feature = "screen-capture"))]
     journal: &'a logger::Writer,
 }
 
 /// Render the current page onto `canvas`. Returns the updated detail list
 /// bounds when a detail page was drawn.
 fn draw_view(
+    #[cfg(feature = "screen-capture")] display: &mut Display,
     canvas: &mut Canvas<'_>,
     header: &ui::Header<'_>,
     view: View,
@@ -644,6 +693,7 @@ fn draw_view(
                     reset_hold: input.reset_hold,
                 },
             );
+            #[cfg(not(feature = "screen-capture"))]
             if let Some(badge) = state.journal.badge(input.settings.log_enabled) {
                 ui::logger::draw_recording_badge(canvas, badge);
             }
@@ -837,6 +887,7 @@ fn draw_view(
             );
             None
         }
+        #[cfg(not(feature = "screen-capture"))]
         View::Settings(button_logic::SettingsFocus::Logs(focus)) => {
             let blocker = if focus == button_logic::LogFocus::Clear {
                 button_logic::log_clear_blocker(input.settings.log_enabled, input.passthrough)
@@ -870,9 +921,13 @@ fn draw_view(
             top,
             scrolling,
         } => {
+            #[cfg(feature = "screen-capture")]
+            let version = crate::CABLE_SVID_VERSION.load(Ordering::Relaxed);
             let observation = detail_observation(last_raw_v, input.settings.calibration);
             let view = match detail {
-                Detail::Pd => ui::draw_detail(
+                Detail::Pd => present_detail(
+                    #[cfg(feature = "screen-capture")]
+                    (display, version),
                     canvas,
                     header,
                     detail,
@@ -921,7 +976,9 @@ fn draw_view(
                     let sections = warning
                         .into_iter()
                         .chain((0..partner + qc_sections + 3).filter(|&i| Some(i) != warning));
-                    ui::draw_detail(
+                    present_detail(
+                        #[cfg(feature = "screen-capture")]
+                        (display, version),
                         canvas,
                         header,
                         detail,
@@ -961,7 +1018,9 @@ fn draw_view(
                         scrolling,
                     )
                 }
-                Detail::Cable => ui::draw_detail(
+                Detail::Cable => present_detail(
+                    #[cfg(feature = "screen-capture")]
+                    (display, version),
                     canvas,
                     header,
                     detail,
@@ -1000,15 +1059,44 @@ fn draw_view(
                         render::system_lines(counters, bus_failed(), env!("CARGO_PKG_VERSION"))
                             .into_iter()
                             .chain([storage_diag::lines()]);
+                    #[cfg(not(feature = "screen-capture"))]
                     let sections =
                         sections.chain(core::iter::once_with(|| state.journal.system_lines()));
                     #[cfg(feature = "flash-probe")]
                     let sections = sections.chain([flash_probe::lines()]);
                     let mut sections = sections;
-                    ui::draw_detail(canvas, header, detail, &mut sections, top, scrolling)
+                    present_detail(
+                        #[cfg(feature = "screen-capture")]
+                        (display, version),
+                        canvas,
+                        header,
+                        detail,
+                        &mut sections,
+                        top,
+                        scrolling,
+                    )
                 }
             };
             Some((detail, view))
         }
     }
+}
+
+/// Feed the same iterators to the live display and to full-page capture.
+#[inline(never)]
+fn present_detail<const WIDTH: usize>(
+    #[cfg(feature = "screen-capture")] request: (&mut Display, u32),
+    canvas: &mut Canvas<'_>,
+    header: &ui::Header<'_>,
+    detail: Detail,
+    sections: &mut dyn Iterator<Item = [[u8; WIDTH]; 8]>,
+    top: u16,
+    scrolling: bool,
+) -> ui::ListView {
+    #[cfg(feature = "screen-capture")]
+    if request.0.full_page() {
+        request.0.stage(canvas, header, detail, sections, request.1);
+        return ui::ListView::default();
+    }
+    ui::draw_detail(canvas, header, detail, sections, top, scrolling)
 }

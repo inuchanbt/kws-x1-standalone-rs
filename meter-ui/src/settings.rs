@@ -35,7 +35,7 @@ pub fn draw_settings<D: Target>(
         values::record_settings(snapshot, settings, focus, save_status, reset_hold);
     }
     draw_header(target, header);
-    for (index, item) in Item::ALL.into_iter().enumerate() {
+    for (index, item) in Item::rows(SCREEN_CAPTURE).iter().copied().enumerate() {
         let baseline = SETTINGS_BASELINE + index as i32 * SETTINGS_PITCH;
         let selected = item == focus.row();
         if selected && item == Item::Calibration {

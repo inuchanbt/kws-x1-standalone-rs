@@ -14,6 +14,10 @@ use u8g2_fonts::FontRenderer;
 use u8g2_fonts::fonts;
 use u8g2_fonts::types::{FontColor, HorizontalAlignment, VerticalPosition};
 
+/// The direct BMP profile has no charging journal or page recorder.
+pub const SCREEN_CAPTURE: bool = cfg!(all(feature = "screen-capture", target_os = "none"));
+#[cfg(feature = "screen-capture")]
+pub mod capture;
 mod charger;
 pub mod control_values;
 mod detail;
@@ -659,7 +663,7 @@ fn value_with_unit<D: Target>(
 }
 
 /// The tab strip and group dots, or the settings title, and the rule.
-fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
+pub fn draw_header<D: Target>(target: &mut D, header: &Header<'_>) {
     rule(target, HEADER_RULE_Y);
     let &Header::Tabs {
         tabs,

@@ -36,7 +36,13 @@ pub struct Canvas<'a>(pub &'a mut Frame, pub Option<&'a mut Snapshot>);
 
 impl crate::ui::Target for Canvas<'_> {
     fn snapshot(&mut self) -> Option<&mut Snapshot> {
-        self.1.as_deref_mut()
+        // A capture build only uses the RGB565 framebuffer. Let LTO remove
+        // the snapshot encoders from all page renderers in that profile.
+        if crate::ui::SCREEN_CAPTURE {
+            None
+        } else {
+            self.1.as_deref_mut()
+        }
     }
 }
 

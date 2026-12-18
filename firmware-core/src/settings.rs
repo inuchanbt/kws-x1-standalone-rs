@@ -717,6 +717,11 @@ pub enum Item {
 }
 
 impl Item {
+    /// Keep the settings wire format unchanged when the logger is absent.
+    pub fn rows(screen_capture: bool) -> &'static [Self] {
+        &Self::ALL[..Self::ALL.len() - usize::from(screen_capture)]
+    }
+
     pub const ALL: [Self; 6] = [
         Self::Brightness,
         Self::Rotation,

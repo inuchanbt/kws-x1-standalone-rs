@@ -23,7 +23,7 @@ pub struct ListView {
 /// the header rule).
 const LIST_ROWS: u16 = 8;
 const LIST_PITCH: i32 = 12;
-const LIST_BASELINE: i32 = 34;
+pub(super) const LIST_BASELINE: i32 = 34;
 /// Scrollbar track along the right edge.
 const SCROLL_TRACK: Rectangle = Rectangle::new(Point::new(RIGHT + 1, 25), Size::new(3, 94));
 /// Shortest scrollbar thumb in pixels, so a long list still shows its position.

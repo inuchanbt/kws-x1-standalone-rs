@@ -981,6 +981,8 @@ pub struct Input {
     /// Snapshot request counter: the meter task saves the shown page when
     /// it changes.
     pub snapshot: u8,
+    /// A two-second screen-capture hold on a detail list.
+    pub full_page: bool,
     pub qc: QcOffer,
     /// What the Quick Charge trigger asks of the charger, kept while other
     /// tabs show; `None` leaves D+/D− undriven. A PD contract (the charger
@@ -1064,6 +1066,7 @@ pub struct Navigation {
     /// Samples OK has been held, and whether that hold already acted.
     ok_held: u32,
     ok_long: bool,
+    screen_capture: bool,
     log_shortcut: u8,
     snapshot_shortcut: u8,
     /// A sink session runs, so the PD and PPS pages can select.
@@ -1368,12 +1371,51 @@ impl Navigation {
         self.mean = mean;
     }
 
+    /// Select the BMP controls at boot without modifying the saved logger switch.
+    pub fn enable_screen_capture(&mut self) {
+        self.screen_capture = true;
+    }
+
     fn log_shortcut(&mut self, raw: u8) -> u8 {
-        let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut);
+        if self.screen_capture {
+            const FULL: u8 = (2000 / POLL_MS) as u8;
+            let detail = matches!(self.input.page.view(), View::Detail { .. });
+            let previous = self.log_shortcut;
+            let limit = if detail { FULL } else { LOG_SHORTCUT_SAMPLES };
+            let releasing = raw != LOG_CHORD;
+            let (raw, fired) = self.chord(raw, LOG_CHORD, |nav| &mut nav.log_shortcut, limit);
+            // On a detail page, release between the two thresholds for a
+            // normal screen. The chord consumes both arrows until release.
+            let released = detail && releasing && (LOG_SHORTCUT_SAMPLES..FULL).contains(&previous);
+            if fired || released {
+                self.input.full_page = fired && detail;
+                self.input.snapshot = self.input.snapshot.wrapping_add(1);
+            }
+            // Consume the upstream shortcut too, without starting a trigger.
+            return self
+                .chord(
+                    raw,
+                    SNAPSHOT_CHORD,
+                    |nav| &mut nav.snapshot_shortcut,
+                    LOG_SHORTCUT_SAMPLES,
+                )
+                .0;
+        }
+        let (raw, fired) = self.chord(
+            raw,
+            LOG_CHORD,
+            |nav| &mut nav.log_shortcut,
+            LOG_SHORTCUT_SAMPLES,
+        );
         if fired {
             self.input.settings.log_enabled = !self.input.settings.log_enabled;
         }
-        let (raw, fired) = self.chord(raw, SNAPSHOT_CHORD, |nav| &mut nav.snapshot_shortcut);
+        let (raw, fired) = self.chord(
+            raw,
+            SNAPSHOT_CHORD,
+            |nav| &mut nav.snapshot_shortcut,
+            LOG_SHORTCUT_SAMPLES,
+        );
         if fired {
             self.input.snapshot = self.input.snapshot.wrapping_add(1);
         }
@@ -1384,13 +1426,19 @@ impl Navigation {
     /// chord's buttons while they are consumed, and whether the hold just
     /// completed. The buttons are consumed from the first sample, so neither
     /// acts alone, until all of them are released.
-    fn chord(&mut self, raw: u8, chord: u8, state: fn(&mut Self) -> &mut u8) -> (u8, bool) {
+    fn chord(
+        &mut self,
+        raw: u8,
+        chord: u8,
+        state: fn(&mut Self) -> &mut u8,
+        limit: u8,
+    ) -> (u8, bool) {
         let count = state(self);
         let mut fired = false;
         if raw == chord {
-            if *count < LOG_SHORTCUT_SAMPLES {
+            if *count < limit {
                 *count += 1;
-                fired = *count == LOG_SHORTCUT_SAMPLES;
+                fired = *count == limit;
             }
         } else if *count != 0 {
             // All the chord's buttons must be released before another hold counts.
@@ -1722,8 +1770,9 @@ impl Navigation {
                 };
             }
             Page::Settings(SettingsFocus::Row(item)) => {
-                let index = Item::ALL.iter().position(|row| row == item).unwrap_or(0);
-                *item = cycle(&Item::ALL, index, forward);
+                let rows = Item::rows(self.screen_capture);
+                let index = rows.iter().position(|row| row == item).unwrap_or(0);
+                *item = cycle(rows, index, forward);
             }
             Page::Settings(SettingsFocus::Brightness) => input.settings.step_brightness(forward),
             Page::Settings(SettingsFocus::Rotation) => input.settings.step_rotation(forward),

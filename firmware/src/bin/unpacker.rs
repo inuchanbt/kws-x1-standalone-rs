@@ -16,8 +16,12 @@
 use core::ops::Range;
 
 use cortex_m_rt::entry;
+#[cfg(feature = "screen-capture")]
+use firmware_image::CAPTURE_UPPER_END as INSTALL_END;
+#[cfg(not(feature = "screen-capture"))]
+use firmware_image::LOGGER_UPPER_END as INSTALL_END;
 use firmware_image::{
-    APP_BASE, APP_LIMIT, ERASE_CEILING, LOGGER_UPPER_END, REGION_HASH_START, UPPER_BASE,
+    APP_BASE, APP_LIMIT, ERASE_CEILING, REGION_HASH_START, UPPER_BASE,
     packed::{
         PACKED_MAGIC, PACKED_UNSET, Packed, Stream, WINDOW_BYTES, inflate_sectors,
         main_erase_margin,
@@ -144,7 +148,7 @@ fn record() -> Option<Packed> {
         && packed.data >= APP_BASE
         && streams_end <= APP_BASE as usize + APP_LIMIT
         && packed.upper.len.is_multiple_of(4)
-        && packed.upper.len <= LOGGER_UPPER_END - UPPER_BASE
+        && packed.upper.len <= INSTALL_END - UPPER_BASE
         && packed.main.len.is_multiple_of(4)
         && packed.main.len as usize <= APP_LIMIT;
     fits.then_some(packed)
@@ -182,7 +186,7 @@ fn install_upper(packed: &Packed, window: &mut [u8; WINDOW_BYTES]) -> bool {
         write_sector(
             UPPER_BASE as usize + chunk.offset,
             chunk.bytes,
-            UPPER_BASE..LOGGER_UPPER_END,
+            UPPER_BASE..INSTALL_END,
         )
     })
     .is_ok()
@@ -204,7 +208,9 @@ fn install_main(packed: &Packed, window: &mut [u8; WINDOW_BYTES]) -> bool {
 /// it already does, erase it when a word is neither wanted nor blank, then
 /// program the differing words. Only sectors inside `fence` are touched.
 fn write_sector(base: usize, bytes: &[u8], fence: Range<u32>) -> bool {
-    let inside = base.is_multiple_of(SECTOR)
+    let inside = bytes.len() <= SECTOR
+        && bytes.len().is_multiple_of(4)
+        && base.is_multiple_of(SECTOR)
         && base >= fence.start as usize
         && base + SECTOR <= fence.end as usize;
     if !inside {
@@ -297,11 +303,7 @@ mod usb {
                 &mut receiver,
                 &mut window[..SECTOR],
                 |offset, bytes| {
-                    write_sector(
-                        UPPER_BASE as usize + offset,
-                        bytes,
-                        UPPER_BASE..LOGGER_UPPER_END,
-                    )
+                    write_sector(UPPER_BASE as usize + offset, bytes, UPPER_BASE..INSTALL_END)
                 },
                 || installed(packed),
             )

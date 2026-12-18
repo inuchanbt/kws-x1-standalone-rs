@@ -2,9 +2,11 @@
 //! update path never writes, programmed by the release image's unpacker.
 //! Startup checks it before anything can call into it.
 
-use firmware_image::{
-    UPPER_BASE, UPPER_END, UPPER_ID_MAGIC, UPPER_ID_UNSET, UpperRecord, region_hash,
-};
+#[cfg(feature = "screen-capture")]
+use firmware_image::CAPTURE_UPPER_END as UPPER_END;
+#[cfg(not(feature = "screen-capture"))]
+use firmware_image::LOGGER_UPPER_END as UPPER_END;
+use firmware_image::{UPPER_BASE, UPPER_ID_MAGIC, UPPER_ID_UNSET, UpperRecord, region_hash};
 
 /// Length and hash of this build's upper region. `firmware-pack` finds the
 /// record by its magic and fills both fields from the linked region's bytes.

@@ -10,6 +10,8 @@
 #![no_main]
 
 mod bus;
+#[cfg(feature = "screen-capture")]
+mod capture_usb;
 mod clock_setup;
 mod dm_sniff;
 mod energy_store;
@@ -19,7 +21,10 @@ mod flash_probe;
 mod ina226;
 mod line_adc;
 mod lis3dh;
+#[cfg(not(feature = "screen-capture"))]
 mod logger;
+#[cfg(feature = "screen-capture")]
+mod screenshot;
 mod usb_bus;
 mod usb_export;
 // The application presents MSC; the unpacker uses the same controller for HID.
@@ -230,14 +235,25 @@ static CABLE_SVIDS: embassy_sync::blocking_mutex::Mutex<
 > = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(
     firmware_core::pd_svids::Svids::EMPTY,
 ));
+#[cfg(feature = "screen-capture")]
+static CABLE_SVID_VERSION: AtomicU32 = AtomicU32::new(0);
 struct CableSvidStore;
 static CABLE_SVID_STORE: CableSvidStore = CableSvidStore;
 impl firmware_core::pd_svids::Store for CableSvidStore {
     fn clear(&self) {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().clear());
+        CABLE_SVIDS.lock(|cell| {
+            cell.borrow_mut().clear();
+            #[cfg(feature = "screen-capture")]
+            CABLE_SVID_VERSION.fetch_add(1, Ordering::Relaxed);
+        });
     }
     fn response(&self, objects: &[u32]) -> Option<firmware_core::pd_svids::Progress> {
-        CABLE_SVIDS.lock(|cell| cell.borrow_mut().response(objects))
+        CABLE_SVIDS.lock(|cell| {
+            let progress = cell.borrow_mut().response(objects);
+            #[cfg(feature = "screen-capture")]
+            CABLE_SVID_VERSION.fetch_add(1, Ordering::Relaxed);
+            progress
+        })
     }
     fn at(&self, index: u16) -> Option<u16> {
         CABLE_SVIDS.lock(|cell| cell.borrow().at(index))
@@ -719,17 +735,19 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = button_inputs
+    let boot_keys = button_inputs
         .iter()
         .enumerate()
-        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-        == button_logic::LOG_CHORD;
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i));
+    let export_boot = boot_keys == button_logic::LOG_CHORD
+        || (cfg!(feature = "screen-capture")
+            && boot_keys == (button_logic::LOG_CHORD | button_logic::BACK));
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
-    if !logger_boot {
+    if !export_boot {
         flash_log::start();
     }
     // Checked before any task: the PD stack's code lives in the upper region.
-    let upper_installed = !logger_boot && upper::installed();
+    let upper_installed = !export_boot && upper::installed();
     // Migrate only legacy logs in the energy pair before any bus, display DMA
     // or protocol task starts. No blanket cleanup of other occupied sectors.
     let (energy_store, energy_save_status) = if upper_installed {
@@ -901,16 +919,27 @@ async fn main(spawner: Spawner) {
                 break;
             }
         }
-        if logger_boot {
+        if export_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             const SETTLE_MS: u64 = 160;
             Timer::after_millis(SETTLE_MS).await;
-            let export = logger::check_export().await;
-            if panel::init(backlight.1).await {
-                logger::boot_notice(export).await;
-            }
-            if export.is_ok() {
-                usb_export::run(clocks.hclk, logger::export_disk());
+            #[cfg(feature = "screen-capture")]
+            screenshot::export_boot(
+                &button_inputs,
+                boot_keys & button_logic::BACK != 0,
+                clocks.hclk,
+                panel::init(backlight.1).await,
+            )
+            .await;
+            #[cfg(not(feature = "screen-capture"))]
+            {
+                let export = logger::check_export().await;
+                if panel::init(backlight.1).await {
+                    logger::boot_notice(export).await;
+                }
+                if export.is_ok() {
+                    usb_export::run(clocks.hclk, logger::export_disk());
+                }
             }
             return;
         }
@@ -931,6 +960,7 @@ async fn main(spawner: Spawner) {
             PD_EXECUTOR_PRIORITY << (u8::BITS as u8 - hc32f460_pac::NVIC_PRIO_BITS),
         );
         if upper_installed {
+            #[cfg(not(feature = "screen-capture"))]
             if settings.log_enabled {
                 logger::arm_boot_capture();
             }
@@ -972,6 +1002,8 @@ async fn main(spawner: Spawner) {
     if !upper_installed {
         return;
     }
+    #[cfg(feature = "screen-capture")]
+    spawner.spawn(screenshot::save_task().expect(ONE_SPAWN));
     spawner.spawn(tasks::pulse_task().expect(ONE_SPAWN));
     spawner.spawn(tasks::tilt_task(tilt_input).expect(ONE_SPAWN));
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));

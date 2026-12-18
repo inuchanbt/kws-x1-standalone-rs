@@ -1,6 +1,19 @@
 //! USB Mass Storage Bulk-Only Transport, with a single read-only SCSI disk.
 
+#[cfg(feature = "screen-capture")]
+use crate::capture_usb::{BLOCK_BYTES, BLOCKS, Disk, USB_ID};
+#[cfg(feature = "screen-capture")]
+use crate::capture_usb::{INQUIRY, SERIAL, strings};
+#[cfg(not(feature = "screen-capture"))]
 use firmware_core::charging_log::{BLOCK_BYTES, BLOCKS, Disk};
+#[cfg(not(feature = "screen-capture"))]
+const INQUIRY: &[u8; 28] = b"LOGGER  CHARGING LOG    1.00";
+#[cfg(not(feature = "screen-capture"))]
+const SERIAL: &[u8; 3] = b"LOG";
+#[cfg(not(feature = "screen-capture"))]
+fn strings() -> StringDescriptors<'static> {
+    StringDescriptors::default().product("Charging Logger")
+}
 use usb_device::{UsbError, class_prelude::*, device::UsbRev, prelude::*};
 
 use crate::usb_bus::Bus;
@@ -144,14 +157,15 @@ impl<'a, B: UsbBus> Storage<'a, B> {
                             6
                         }
                         0x80 => {
-                            out[1..7].copy_from_slice(b"\x80\0\x03LOG");
+                            out[1..4].copy_from_slice(b"\x80\0\x03");
+                            out[4..7].copy_from_slice(SERIAL);
                             7
                         }
                         _ => return Err(BAD_FIELD),
                     }
                 } else if cdb[2] == 0 {
                     out[..5].copy_from_slice(&[0, 0x80, 4, 2, 31]);
-                    out[8..36].copy_from_slice(b"LOGGER  CHARGING LOG    1.00");
+                    out[8..36].copy_from_slice(INQUIRY);
                     36
                 } else {
                     return Err(BAD_FIELD);
@@ -321,6 +335,7 @@ fn be32(bytes: &[u8], offset: usize) -> u32 {
 }
 
 // Objective Development's shared MSC VID/PID for class-driver-only devices.
+#[cfg(not(feature = "screen-capture"))]
 const USB_ID: UsbVidPid = UsbVidPid(0x16c0, 0x27df);
 
 /// Call only in export boot, with USB pins unclaimed and the output disconnected.
@@ -345,7 +360,7 @@ fn serve(bus: Bus, disk: Disk<'_>) -> Option<()> {
         .usb_rev(UsbRev::Usb200)
         .max_packet_size_0(PACKET as u8)
         .ok()?
-        .strings(&[StringDescriptors::default().product("Charging Logger")])
+        .strings(&[strings()])
         .ok()?
         .max_power(MAX_POWER_MA)
         .ok()?

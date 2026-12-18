@@ -10,6 +10,9 @@ publish = false
 test = false
 bench = false
 
+[features]
+screen-capture = []
+
 [dependencies]
 embedded-graphics.workspace = true
 firmware-core.workspace = true

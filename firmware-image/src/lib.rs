@@ -56,6 +56,10 @@ pub const LOGGER_UPPER_END: u32 = 0x64000;
 const _: () = assert!(LOGGER_UPPER_END.is_multiple_of(SECTOR_BYTES));
 /// Absolute ELF symbol identifying a logger firmware or guarded unpacker.
 pub const LOGGER_ELF_MARKER: &str = "__logger_image";
+/// Six Screen Capture sectors start one erase sector before the log journal.
+pub const CAPTURE_UPPER_END: u32 = 0x62000;
+const _: () = assert!(CAPTURE_UPPER_END.is_multiple_of(SECTOR_BYTES));
+pub const CAPTURE_ELF_MARKER: &str = "__screen_capture_image";
 /// Length and hash of an upper region's bytes, as little-endian words.
 #[repr(C)]
 #[derive(Clone, Copy)]
